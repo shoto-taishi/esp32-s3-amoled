@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Liquid clock preview</title>
+<meta name="claude:search" content="A playable preview of a clock for a small ESP32 AMOLED board. The time stands in a tank of glowing liquid that pours around the digits when you tilt the device. Drag to push the liquid, shake it, lay it flat or change its colour. A black screen in a dark case on a deep plum page; a fluid simulation toy and clock face.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Varela+Round&display=swap">
+<style>
+:root{--bg:#2a0b2b;--ink:#ffeeda;--soft:#d9b3c6;--hot:#ff6a2b;--line:#6b2f63}
+*{box-sizing:border-box;min-width:0}
+html{color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Varela Round",ui-rounded,system-ui,sans-serif;overflow-x:clip}
+main{max-width:980px;margin:auto;padding:20px 16px 40px;display:grid;gap:12px 40px}
+h1{font-size:34px;line-height:1.05;margin:0;font-weight:400}
+p{margin:0}.soft{color:var(--soft)}
+.stage{display:grid;place-items:center;height:min(118vw,430px);touch-action:none}
+.case{--w:min(58vw,232px);width:calc(var(--w) + 34px);padding:17px;border-radius:52px;background:linear-gradient(150deg,#34343a,#101013 40%,#060607);box-shadow:inset 0 0 0 2px #4b4b52,inset 0 0 0 7px #0a0a0b;will-change:transform}
+canvas{display:block;width:var(--w);aspect-ratio:368/448;background:#000;border-radius:24px;cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.controls{display:grid;gap:14px;align-content:center}
+label{display:flex;justify-content:space-between;margin-bottom:4px}
+input[type=range]{width:100%;height:44px;margin:0;background:none;-webkit-appearance:none;appearance:none}
+input::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:var(--line)}
+input::-moz-range-track{height:8px;border-radius:4px;background:var(--line)}
+input::-webkit-slider-thumb{-webkit-appearance:none;width:32px;height:32px;margin-top:-12px;border-radius:50%;background:var(--hot);border:0}
+input::-moz-range-thumb{width:32px;height:32px;border-radius:50%;background:var(--hot);border:0}
+.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+button{min-height:48px;border:0;border-radius:24px;background:var(--line);color:var(--ink);font:inherit;padding:8px 14px;cursor:pointer}
+button[aria-pressed=true]{background:var(--hot);color:#2a0b2b}
+button:active{filter:brightness(1.2)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+ul{margin:0;padding:0;list-style:none;display:grid;gap:6px}li b{font-weight:400;color:var(--ink)}
+@media(min-width:680px){main{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);padding-top:36px}header{grid-column:1/-1}.stage{height:460px}}@media(min-width:900px){.case{--w:264px}}
+</style></head><body>
+<main>
+<header><h1>Liquid clock</h1><p class="soft">This runs the same simulation code as the firmware.</p></header>
+<div class="stage" id="stage"><div class="case" id="case"><canvas id="screen" width="368" height="448" aria-label="Clock screen. The time stands in glowing liquid."></canvas></div></div>
+<section class="controls">
+<div><label for="tilt"><span>Tilt</span><output id="deg" for="tilt">0°</output></label><input id="tilt" type="range" min="-180" max="180" value="0"></div>
+<div class="row"><button id="shake">Shake</button><button id="flat" aria-pressed="false">Lay flat</button><button id="colour">Next colour</button><button id="minute">Next minute</button></div>
+<ul class="soft">
+<li><b>Drag</b> on the screen to push the liquid.</li>
+<li><b>Double tap</b> for the next colour.</li>
+<li><b>Hold still for a second</b> to set the time. Then drag up or down on the hours or the minutes, and hold again to save.</li>
+</ul>
+<p id="msg" role="status"></p>
+</section>
+</main>
+<script>{
+const $=i=>document.getElementById(i),cv=$('screen'),ctx=cv.getContext('2d'),msg=$('msg');
+const B64='@@WASM@@';
+let angle=0,shown=0,flat=false,shakeT=0,offset=0,touch=0,tx=0,ty=0;
+const none=()=>0;
+WebAssembly.instantiate(Uint8Array.from(atob(B64),c=>c.charCodeAt(0)),{wasi_snapshot_preview1:new Proxy({},{get:()=>none})}).then(({instance})=>{
+  const w=instance.exports;w._initialize&&w._initialize();
+  const mins=()=>{const d=new Date();return((d.getHours()*60+d.getMinutes()+offset)%1440+1440)%1440};
+  const set=()=>w.settime(Math.floor(mins()/60),mins()%60);
+  w.init(Math.floor(mins()/60),mins()%60,1,0);
+  $('minute').onclick=()=>{offset++;set()};
+  $('colour').onclick=()=>w.next();
+  $('shake').onclick=()=>shakeT=.8;
+  $('flat').onclick=e=>{flat=!flat;e.currentTarget.setAttribute('aria-pressed',flat)};
+  $('tilt').oninput=e=>{angle=+e.target.value;$('deg').textContent=angle+'°'};
+  // The case may be rotated, so turn the pointer back into screen coordinates.
+  const at=e=>{const r=cv.getBoundingClientRect(),x=e.clientX-r.left-r.width/2,y=e.clientY-r.top-r.height/2,a=-shown*Math.PI/180,k=368/cv.offsetWidth;
+    tx=Math.max(0,Math.min(367,184+(x*Math.cos(a)-y*Math.sin(a))*k));ty=Math.max(0,Math.min(447,224+(x*Math.sin(a)+y*Math.cos(a))*k))};
+  cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);touch=1;at(e)};
+  cv.onpointermove=e=>{if(touch)at(e)};
+  cv.onpointerup=cv.onpointercancel=()=>touch=0;
+  cv.oncontextmenu=e=>e.preventDefault();
+  let last=performance.now(),acc=0,tick=0;
+  const frame=now=>{
+    acc=Math.min(acc+(now-last)/1000,.05);last=now;
+    let ran=false,sx=0;
+    while(acc>=1/60){
+      acc-=1/60;ran=true;
+      shown+=(angle-shown)*.12;
+      const a=shown*Math.PI/180;
+      let gx=flat?0:Math.sin(a),gy=flat?0:Math.cos(a);
+      if(shakeT>0){shakeT-=1/60;sx=Math.sin(shakeT*38);gx+=sx*2.4;gy+=Math.cos(shakeT*29)*1.8}
+      w.step(1/60,gx,gy,touch,tx,ty);
+    }
+    if(ran){
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(w.memory.buffer,w.draw(),368*448*4),368,448),0,0);
+      $('case').style.transform=`translateX(${sx*7}px) rotate(${shown}deg)`;
+      const s=w.saved();if(s>=0)offset+=s-mins();
+      if(++tick%15==0){set();const t=w.setting()?'Setting the time. Drag up or down, then hold to save.':'';if(msg.textContent!==t)msg.textContent=t}
+    }
+    requestAnimationFrame(frame)};
+  requestAnimationFrame(frame);
+}).catch(e=>{msg.textContent='The preview could not start in this browser: '+e.message});
+}</script></body></html>

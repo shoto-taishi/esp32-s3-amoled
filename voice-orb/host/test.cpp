@@ -1,0 +1,207 @@
+// Runs the board's own request, reply and audio code on a computer against mock.js.
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <math.h>
+#include <poll.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+#include "../VoiceOrb/live.h"
+#include "openrouter.h"
+#include "speech.h"
+#include "charger.h"
+static int bad = 0;
+#define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); bad++; } } while (0)
+struct Tcp : Transport {
+  int fd = -1, connects = 0; bool tiny = false;
+  bool connect() override {
+    connects++; fd = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a = {}; a.sin_family = AF_INET; a.sin_port = htons(8099); a.sin_addr.s_addr = htonl(0x7F000001);
+    if (::connect(fd, (sockaddr *)&a, sizeof a)) return false;
+    fcntl(fd, F_SETFL, O_NONBLOCK); return true;
+  }
+  int read(char *b, size_t n) override { pollfd p = {fd, POLLIN, 0}; if (!poll(&p, 1, 100)) return WAIT; if (tiny) n = 1 + rand() % 7; int r = recv(fd, b, n, 0); return r < 0 ? -1 : r; }
+  int write(const char *b, size_t n) override { pollfd p = {fd, POLLOUT, 0}; if (!poll(&p, 1, 100)) return WAIT; int r = ::send(fd, b, n, MSG_NOSIGNAL); return r < 0 ? -1 : r; }
+  void close() override { ::close(fd); fd = -1; }
+  uint32_t ms() override { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+  std::string host() override { return "localhost"; }
+};
+static std::vector<std::string> cutAll(const std::string &s, size_t step) {
+  Chunker c; std::vector<std::string> o; std::string x;
+  for (size_t i = 0; i < s.size(); i += step) { c.add(s.substr(i, step)); while (c.next(x, false)) o.push_back(x); }
+  while (c.next(x, true)) o.push_back(x);
+  return o;
+}
+// A pretend AXP2101, and a pretend voice.
+struct Pmic {                                    // a pretend power chip
+  uint8_t r[256] = {}; int writes = 0;
+};
+static uint32_t spoken(Vad &v, float level, int ms, float noise, int &done) {     // feeds a tone in noise
+  static uint32_t t = 0; uint32_t began = 0;
+  for (int k = 0; k < ms / 10; k++) {
+    int16_t b[240];
+    for (int i = 0; i < 240; i++, t++) b[i] = (int16_t)(300 + level * sinf(t * .05f) + noise * (rand() % 2001 - 1000) / 1000.0f);
+    const auto s = v.run(b, 240);
+    if (s == Vad::Talking && !began) began = k * 10 + 10;
+    if (s == Vad::Done) { done++; v.restart(); }
+  }
+  return began;
+}
+int main() {
+  Tcp t; Http h(t); Settings s; s.key = "sk-or-test"; std::string e, text;
+  Cancel no = [] { return false; };
+  CHECK(checkKey(h, s, e));
+  // Every WAV length modulo 3 must survive base64, bit for bit.
+  for (int n : {5000, 5001, 5002, 746, 747, 480000}) {
+    std::vector<int16_t> p(n); long sum = 0;
+    for (int i = 0; i < n; i++) { p[i] = (int16_t)(i * 7919u); sum = (sum + p[i] + 65536) % 65521; }
+    CHECK(transcribe(h, s, p.data(), n, no, text, e));
+    CHECK(text == "samples " + std::to_string(n) + " sum " + std::to_string(sum));
+  }
+  History past; past.add("user", "quote \" slash \\ tab \t é");
+  std::string got; std::vector<std::string> said; Chunker ch; std::string x;
+  CHECK(chat(h, s, past, no, [&](const std::string &d) { got += d; ch.add(d); while (ch.next(x, false)) said.push_back(x); }, e));
+  while (ch.next(x, true)) said.push_back(x);
+  CHECK(got.find("quote \" slash \\ tab \t é") != std::string::npos && got.find("日本語 too.\nBye.") != std::string::npos);
+  for (auto &q : said) printf("  spoken: %s\n", q.c_str());
+  CHECK(said.back() == "Bye.");
+  size_t n = 0; int peak = 0;
+  auto sink = [&](const int16_t *p, size_t k) { n += k; for (size_t i = 0; i < k; i++) if (abs(p[i]) > peak) peak = abs(p[i]); return true; };
+  CHECK(say(h, s, "hello", no, sink, e)); CHECK(n == 24000 && peak <= 9000 && peak > 8900);
+  { // Chinese goes to its own voice, a missing model has a stand-in, and WAV replies work
+    auto lastCall = [&] { std::string all; char b[4096]; FILE *f = popen("curl -s --noproxy localhost localhost:8099/log", "r"); while (size_t k = fread(b, 1, sizeof b, f)) all.append(b, k); pclose(f); return all.substr(all.rfind("{\"url\"")); };
+    Settings z = s; z.speak = "hexgrad/kokoro-82m"; z.voice = "af_heart";
+    n = 0; CHECK(say(h, z, "Hello there.", no, sink, e) && n == 24000); CHECK(lastCall().find("af_heart") != std::string::npos);
+    n = 0; CHECK(say(h, z, "你好呀，食咗飯未？", no, sink, e, true) && n == 24000);
+    std::string l = lastCall(); CHECK(l.find("gemini-3.8-flash-lite-tts") != std::string::npos && l.find("Kore") != std::string::npos && l.find("Hong Kong Cantonese") != std::string::npos);
+    CHECK(say(h, z, "你好，吃饭了吗？", no, sink, e)); CHECK(lastCall().find("instructions") == std::string::npos);
+    z.zhSpeak = "gone/x"; n = 0; CHECK(say(h, z, "你好。", no, sink, e, true) && n == 24000 && e.empty()); CHECK(lastCall().find("eleven-v4-turbo") != std::string::npos);
+    z.speak = "gone/x"; CHECK(!say(h, z, "Hi", no, sink, e) && !e.empty()); e.clear();
+    z.speak = "wav/x"; n = 0; peak = 0; CHECK(say(h, z, "Hi", no, sink, e) && n == 24000 && peak <= 9000);
+    t.tiny = true; n = 0; CHECK(say(h, z, "Hi", no, sink, e) && n == 24000); t.tiny = false;
+    std::vector<int16_t> p(3000, 5); z.hear = "gone/asr"; CHECK(transcribe(h, z, p.data(), 3000, no, text, e) && text == "samples 3000 sum 60000" && e.empty());
+    z.key = "wrong"; CHECK(!transcribe(h, z, p.data(), 3000, no, text, e) && !e.empty()); e.clear();
+    CHECK(isCantonese("我哋系边度")); CHECK(isCantonese("你食咗飯未")); CHECK(isCantonese("梗係可以")); CHECK(!isCantonese("我们去哪里吃饭？这没关系，咱们走吧。")); CHECK(!isCantonese("這是什麼關係？")); CHECK(!isCantonese("Hello"));
+    CHECK(hasHan("OK 好") && hasHan("ひ") && hasHan("𨋢") && !hasHan("Hello, “café”…") && !hasHan("한국어"));
+  }
+  t.tiny = true;                                                    // replies cut at every possible place
+  for (int i = 0; i < 6; i++) {
+    std::string g2; n = 0;
+    CHECK(chat(h, s, past, no, [&](const std::string &d) { g2 += d; }, e) && g2 == got);
+    CHECK(say(h, s, "hello", no, sink, e) && n == 24000);
+  }
+  t.tiny = false;
+  Settings r = s; r.speak = "rate/16k"; n = 0;
+  CHECK(say(h, r, "hello", no, sink, e)); CHECK(n > 23990 && n < 24010 && peak <= 9000);
+  CHECK(t.connects == 1);                                          // one connection for all of it
+  CHECK(say(h, s, "then drop", no, sink, e)); usleep(100000);      // server hangs up while idle
+  CHECK(checkKey(h, s, e)); CHECK(t.connects == 2);
+  CHECK(say(h, s, "then drop", no, sink, e)); usleep(100000);
+  CHECK(h.warmUp()); CHECK(t.connects == 3); CHECK(h.warmUp() && checkKey(h, s, e)); CHECK(t.connects == 3);
+  r.speak = "mp3/x"; CHECK(!say(h, r, "x", no, sink, e)); puts(e.c_str());
+  r = s; r.chat = "none/none"; CHECK(!chat(h, r, past, no, [](const std::string &) {}, e)); puts(e.c_str());
+  r = s; r.key = "wrong"; CHECK(!checkKey(h, r, e)); puts(e.c_str());
+  e.clear(); History m; m.add("user", "midfail"); CHECK(!chat(h, s, m, no, [](const std::string &) {}, e)); puts(e.c_str());
+  // Cancelling stops at once, says nothing, and the next request still works.
+  m.clear(); m.add("user", "slow"); int words = 0; e = "x"; const uint32_t t0 = t.ms();
+  CHECK(!chat(h, s, m, [&] { return words >= 3; }, [&](const std::string &) { words++; }, e));
+  CHECK(e.empty() && t.ms() - t0 < 1000);
+  CHECK(checkKey(h, s, e));
+  CHECK(!say(h, s, "hello", no, [](const int16_t *, size_t) { return false; }, e)); CHECK(checkKey(h, s, e));
+
+  { // Battery: reads the state and never touches how the chip charges
+    Pmic p; uint8_t before[256]; for (int i = 0; i < 256; i++) p.r[i] = before[i] = (uint8_t)(i * 37);
+    auto g = [&](uint8_t r, uint8_t &v) { v = p.r[r]; return true; };
+    auto w = [&](uint8_t r, uint8_t v) { p.r[r] = v; p.writes++; return true; };
+    Charger<decltype(g), decltype(w)> c(g, w);
+    CHECK(c.begin());
+    for (int i = 0; i < 256; i++) if (i != 0x68 && i != 0x18 && i != 0x30) CHECK(p.r[i] == before[i]);
+    CHECK((p.r[0x18] & 0xF7) == (before[0x18] & 0xF7) && (p.r[0x68] & 0xFE) == (before[0x68] & 0xFE) && (p.r[0x30] & 0xFE) == (before[0x30] & 0xFE));
+    const int w0 = p.writes;
+    p.r[0x00] = 0x28; p.r[0x01] = 0x22; p.r[0xA4] = 40; p.r[0x34] = 0x0E; p.r[0x35] = 0x74;
+    Charge q = c.read(); CHECK(q.usb && q.battery && q.state == Charge::Charging && q.percent == 40 && q.millivolts == 3700);
+    p.r[0x01] = 0x05; CHECK(c.read().state == Charge::Charging); c.read(); CHECK(c.read().state == Charge::Paused);
+    p.r[0x01] = 0x04; CHECK(c.read().state == Charge::Full);
+    p.r[0x00] = 0x08; q = c.read(); CHECK(!q.usb && q.state == Charge::Off); CHECK(p.writes == w0);
+    TimeToFull t; q.state = Charge::Charging; int m = 0; uint32_t ms = 1;
+    for (q.percent = 40; q.percent < 45; q.percent++, ms += 60000) { m = t.minutes(q, ms); if (q.percent < 43) CHECK(m == -1); }
+    printf("  minutes to full from 44%% at 1%% a minute: %d\n", m); CHECK(m > 55 && m < 80);
+    q.state = Charge::Off; CHECK(t.minutes(q, ms) == -1);
+  }
+  { // Noticing speech: loud, quiet, in a noisy room, a click, and a pause inside a sentence
+    srand(2); int d = 0;
+    { Vad v; spoken(v, 0, 1000, 20, d); CHECK(d == 0); const uint32_t at = spoken(v, 1500, 1500, 20, d); CHECK(at && at <= 120); spoken(v, 0, 400, 20, d); CHECK(d == 0);
+      spoken(v, 1500, 800, 20, d); spoken(v, 0, 700, 20, d); CHECK(d == 1); spoken(v, 0, 20000, 20, d); CHECK(d == 1); }
+    { Vad v; d = 0; spoken(v, 0, 1000, 20, d); spoken(v, 130, 1000, 20, d); spoken(v, 0, 700, 20, d); CHECK(d == 1); }
+    { Vad v; d = 0; spoken(v, 0, 3000, 400, d); CHECK(d == 0); spoken(v, 3000, 1000, 400, d); spoken(v, 0, 700, 400, d); CHECK(d == 1); }
+    { Vad v; d = 0; spoken(v, 0, 1000, 20, d); spoken(v, 4000, 100, 20, d); spoken(v, 0, 2000, 20, d); CHECK(d == 0); }
+    { Vad v; d = 0; spoken(v, 1500, 1000, 20, d); spoken(v, 0, 700, 20, d); CHECK(d == 1); }     // talking from the very start
+    { Vad v; d = 0; spoken(v, 0, 1000, 20, d); spoken(v, 0, 60000, 500, d); d = 0; spoken(v, 0, 5000, 500, d); CHECK(d == 0); spoken(v, 4000, 1000, 500, d); spoken(v, 0, 700, 500, d); CHECK(d == 1); }  // a fan starts
+    Lift l; int16_t b[240]; int pk = 0; for (int k = 0; k < 600; k++) { for (int i = 0; i < 240; i++) b[i] = (int16_t)(700 * sinf(i * .2f)); l.run(b, 240, true, 500); pk = 0; for (auto x : b) pk = std::max(pk, abs(x)); }
+    printf("  lifted 700 to %d\n", pk); CHECK(pk > 4000 && pk < 6000);
+  }
+  { // The live connection
+    for (size_t n : {0, 1, 2, 3, 4, 5, 300}) { std::string r(n, 0); for (auto &c : r) c = (char)rand(); char o[500]; const size_t k = base64((const uint8_t *)r.data(), n, o); CHECK(unbase64(std::string(o, k), 0, k) == r); }
+    Tcp lt; Http lh(lt); Live v(lt); Settings q = s; History past2; past2.add("user", "I am \"Jo\""); past2.add("assistant", "Hi");
+    std::vector<int16_t> loud(960), none(960); for (int i = 0; i < 960; i++) loud[i] = (int16_t)(6000 * sinf(i * .1f));
+    auto talk = [&](int cancelAfter) {
+      std::string words, seen; size_t bytes = 0; LiveEvent ev; int r = 0; bool done = false; int sounds = 0; const uint32_t t0 = lt.ms(); uint32_t next = t0; int k = 0;
+      while (!done && lt.ms() - t0 < 9000) {
+        if (lt.ms() >= next && k < 60) { if (!v.sound(k < 15 ? loud.data() : none.data(), 960)) break; next += 40; k++; }
+        if ((r = v.poll(ev)) < 0) break;
+        if (!r) { usleep(2000); continue; }
+        if (ev.kind == LiveEvent::Words) words += ev.text;
+        else if (ev.kind == LiveEvent::Sound) { bytes += ev.text.size(); if (++sounds == cancelAfter) CHECK(v.stopAnswer(123, true)); }
+        else if (ev.kind != LiveEvent::Other) seen += "?SEHBxxDF"[ev.kind];
+        done = ev.kind == LiveEvent::Done;
+      }
+      printf("  live: %s, %zu samples, \"%.40s\"\n", seen.c_str(), bytes / 2, words.c_str());
+      return std::make_pair(seen, bytes / 2);
+    };
+    CHECK(checkKey(lh, q, e)); const int before = lt.connects;
+    CHECK(v.open(q, past2, lh.handOver(), false, no) == 101 && lt.connects == before);
+    auto r1 = talk(0); CHECK(r1.first == "SEBD" && r1.second == 144000 && v.answered && v.dollars > .019f);
+    auto r2 = talk(5); CHECK(r2.first == "SEBD" && r2.second < 60000); v.close();
+    q.live = "elevenlabs/x"; CHECK(v.open(q, past2, false, false, no) == 101); CHECK(talk(0).first == "SEHBD"); v.close();
+    q.live = "gone/live"; int st = v.open(q, past2, false, false, no); CHECK(st == 403); puts(v.whyRefused(st).c_str());
+    q.live = "poor/live"; st = v.open(q, past2, false, false, no); CHECK(st == 402); puts(v.whyRefused(st).c_str());
+    q.live = "picky/live"; CHECK(v.open(q, past2, false, false, no) == 101); CHECK(talk(0).first == "" && !v.answered); puts(v.whyClosed().c_str());
+    CHECK(v.open(q, past2, false, true, no) == 101); CHECK(talk(0).first == "SEBD"); v.close();
+    CHECK(checkKey(lh, s, e));
+  }
+  // History stays bounded and starts with a question.
+  for (int i = 0; i < 60; i++) { past.add("user", std::string(300, 'q')); past.add("assistant", std::string(600, 'a')); }
+  CHECK(past.size() <= 20 && past.turns()[0].first == "user");
+
+  // Cutting text gives the same pieces however it arrives, and loses nothing.
+  const std::string story = "Hi there! Dr. Smith paid 3.50 for tea. " + std::string("It was, by most accounts, a rather long and winding sentence that simply refused to stop, going on past every reasonable limit, until finally it did. ") + "短い文です。これは二つ目の文です。Ok.";
+  CHECK(cutAll(story, 1) == cutAll(story, 7) && cutAll(story, 1) == cutAll(story, 9999));
+  for (auto &q : cutAll(story, 3)) { printf("  piece: %s\n", q.c_str()); CHECK(q.size() < 460); }
+
+  const std::string canto = "梗係可以啦！你想去邊度食嘢呀？佢話：「我哋聽日先去啦。」跟住就走咗，冇再返嚟，因為嗰日落雨落得好大，全部人都匿喺屋企唔肯出街，連樓下間茶餐廳都冇開門，搞到我哋淨係食咗個杯麵就算，真係好肚餓呀。";
+  CHECK(cutAll(canto, 1) == cutAll(canto, 9999) && cutAll(canto, 1) == cutAll(canto, 5));
+  std::string joined;
+  for (auto &q : cutAll(canto, 2)) { printf("  piece: %s\n", q.c_str()); CHECK(q.size() <= 156); CHECK(q.compare(0, 3, "」") != 0); joined += q; }
+  CHECK(joined == canto);
+
+  // Down-sampling keeps speech tones and removes what would fold back.
+  auto tone = [&](float hz) {
+    Down24to16 d; std::vector<int16_t> in(24000), out(16100);
+    for (int i = 0; i < 24000; i++) in[i] = (int16_t)(10000 * sinf(6.2831853f * hz * i / 24000));
+    size_t w = 0; for (int i = 0; i < 24000; i += 240) w += d.run(&in[i], 240, &out[w]);
+    CHECK(w == 16000); double q = 0; for (size_t i = 500; i < w; i++) q += out[i] * (double)out[i];
+    return sqrt(q / (w - 500)) / 7071;
+  };
+  printf("  gain 300 Hz %.3f, 3 kHz %.3f, 6 kHz %.3f, 9 kHz %.4f, 11 kHz %.4f\n", tone(300), tone(3000), tone(6000), tone(9000), tone(11000));
+  CHECK(fabs(tone(3000) - 1) < .02 && tone(9000) < .02);
+  // Quiet room is ignored, quiet speech with an offset is found, trimmed and raised.
+  std::vector<int16_t> q(48000); srand(1);
+  for (auto &v : q) v = 200 + rand() % 41 - 20;
+  size_t a = 0, k = q.size(); CHECK(!prepare(q.data(), a, k));
+  for (int i = 16000; i < 32000; i++) q[i] += (int16_t)(900 * sinf(i * .1f) * fabsf(sinf(i * .0008f)));
+  a = 0; k = q.size(); CHECK(prepare(q.data(), a, k)); printf("  trimmed to %zu from %zu\n", k, a);
+  CHECK(a > 11000 && a < 16000 && a + k > 31000 && a + k < 37000);
+  int pk = 0; for (size_t i = a; i < a + k; i++) pk = std::max(pk, abs(q[i])); CHECK(pk > 5000);
+  puts(bad ? "FAILED" : "all passed"); return bad;
+}

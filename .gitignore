@@ -1,0 +1,21 @@
+# Flash dumps can hold the Wi-Fi password and OpenRouter key
+*.bin
+!/voice-orb/VoiceOrb-merged.bin
+!/voice-orb/VoiceOrb-update.bin
+!/liquid-clock/LiquidClock-merged.bin
+*backup*/
+
+# Secrets
+.env
+.env.*
+secrets.h
+*.pem
+*.key
+
+# Build output
+build/
+*.o
+*.elf
+*.map
+__pycache__/
+node_modules/

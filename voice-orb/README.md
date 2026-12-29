@@ -1,0 +1,131 @@
+# Voice Orb
+
+A talking assistant for the Waveshare ESP32-S3-Touch-AMOLED-1.8 (V1 and V2).
+Tap the screen and just talk: it notices when you stop, answers out loud, and
+listens again, over one live connection to OpenRouter. Or hold the screen, ask one
+question, let go. The words of the answer show on screen.
+
+## Controls
+
+| Do this | What happens |
+| --- | --- |
+| Tap | Starts a hands-free chat. Tap again to end it |
+| Tap while it talks | Stops the answer |
+| Hold the screen | Asks one question, for up to 30 seconds. Let go to send. Ends a hands-free chat |
+| Hold while it talks | Interrupts it with a new question |
+| Swipe up or down | Volume |
+| Press PWR briefly | Screen off. Press again for on. The answer to a held question keeps talking, a hands-free chat ends, and touch does nothing while it is off |
+| Press BOOT | Starts a new conversation |
+| Hold BOOT for 2 seconds | Opens or leaves the setup page |
+
+## Hands-free chat
+
+The orb is calm and green while it waits for you, and livelier when it hears you.
+It cannot hear you while it speaks, because the board has no echo canceller: tap
+to cut an answer short. A chat ends by itself after 30 seconds of silence or 15
+minutes in all, to save battery and credit, and then shows about what it cost.
+
+The live connection is an early "alpha" service of OpenRouter. If your key may not
+use it, or it fails, the board says why and carries on hands-free with the usual
+three steps, which answer more slowly. It sets aside $0.50 while a chat is open and
+needs about $1 of credit to start.
+
+`openai/gpt-realtime-2.1-mini` costs about 1 to 3 US cents a minute of talking
+(December 2026 prices: $10 per million audio tokens in, $20 out). It speaks Cantonese,
+Mandarin and English, but its Cantonese accent may be less native than the voice that
+hold to talk uses. For that voice hands-free too, set the hands-free model to `off`.
+
+## Battery
+
+The battery percentage is in the upper right corner, with a bolt while it charges.
+On USB, a ring around the idle orb shows the charge, with light running along it, and
+turns green when full. The line below says how long until it is full, once the
+percentage has risen a few times. It tells you when the battery drops to 15% and 5%.
+The firmware does not change the board's own charging settings.
+
+## What you need
+
+- A computer with Chrome or Edge and a USB-C data cable, once, to flash the board
+- A 2.4 GHz Wi-Fi network
+- An OpenRouter key with some credit: https://openrouter.ai/settings/keys.
+  Give the key its own credit limit. It is stored unencrypted on the board, so
+  anyone who has the board could read it.
+
+## Flash it
+
+This replaces what is on the board, such as the liquid clock.
+
+1. In desktop Chrome or Edge, open https://espressif.github.io/esptool-js/
+2. Under Program, press Connect and pick the board's port.
+3. Choose `VoiceOrb-merged.bin`, set the flash address to `0x0`, press Program.
+4. Unplug the board and plug it in again.
+
+If no port appears, hold BOOT while you plug in the cable. Command line instead:
+`esptool --chip esp32s3 write-flash 0x0 VoiceOrb-merged.bin`
+
+To update later, write `VoiceOrb-update.bin` at `0x10000` instead:
+`esptool --chip esp32s3 write-flash 0x10000 VoiceOrb-update.bin`
+
+Your Wi-Fi, key and models stay through restarts and updates. The board keeps a
+second copy that even flashing the full file leaves alone. Only erasing the whole
+flash (`erase-flash`, or Erase Flash on the web page) removes them, or "Erase my
+settings" on the setup page. Use that before you give the board away.
+
+## Set it up
+
+1. Scan the code on the board's screen with your phone's camera and join.
+   The setup network keeps the same password, so your phone can remember it.
+2. A page opens. If not, scan the second code or open http://192.168.4.1
+3. Fill in your Wi-Fi, its password and the OpenRouter key, then save.
+4. When the screen says "Tap to chat", it is ready.
+
+## Models
+
+Change these on the setup page, under "Models and personality".
+
+| Job | Default |
+| --- | --- |
+| Hands-free | `openai/gpt-realtime-2.1-mini`, voice `marin` |
+| Speech to text | `qwen/qwen3-asr-1.7b` (Whisper steps in if it fails) |
+| Chat | `google/gemini-3.5-flash-lite` |
+| Voice | `google/gemini-3.8-flash-lite-tts`, voice `Kore` |
+| Voice for Chinese text | the same; Eleven v4 Turbo steps in if it fails |
+
+It answers in the language you speak. Cantonese is answered in spoken Cantonese
+and Chinese text always uses the voice for Chinese, whatever the main voice is.
+
+Any OpenRouter chat model works. Fast ones feel best. A voice model must be able
+to send PCM sound, and has its own voice names. OpenAI's `gpt-4o-mini-tts` is
+not the default because OpenAI switches it off on 6 January 2027.
+
+## If something is off
+
+- The screen shows errors in words, such as a wrong key or no credit.
+- No sound: the board chimes at start-up. Until it has once heard its own chime
+  through the mic, it shows "Speaker test" with two numbers for 15 seconds: the
+  chime in the mic with the amplifier on, and off. "Passed" means the speaker
+  works. If the mic heard no chime on several starts, suspect the speaker or its
+  connection. Swipe up for more volume; it beeps when you let go.
+- It does not hear you: raise the mic gain, `w(0x16, 0x03)` in `audio.cpp` (up to `0x07`).
+- The voice sounds too slow or too fast: that model does not use 24 kHz. Pick another.
+- The screen shows Latin letters, about 11,000 Chinese characters (traditional,
+  simplified and written Cantonese) and Japanese kana. Other scripts are spoken only.
+- "Standard speed" during a hands-free chat: the live connection was refused. The reason
+  shows for a few seconds at the start of the chat. It tries again after 10 minutes.
+- A chat starts or ends turns by itself in a noisy place: use hold to talk there.
+- Anything else: the serial monitor at 115200 prints how long each step took.
+
+## Build it in the Arduino IDE
+
+Open `VoiceOrb/VoiceOrb.ino` with the esp32 core 3.3.x. No libraries to install.
+Board ESP32S3 Dev Module, Flash Size 16MB, Partition Scheme 16M Flash (3MB
+APP/9.9MB FATFS), PSRAM OPI PSRAM, USB CDC On Boot Enabled.
+
+## Files
+
+- `VoiceOrb/` the firmware. `http`, `ws`, `live`, `openrouter`, `speech` and `ui` are plain C++
+- `host/test.cpp` tests those against `host/mock.js`, a stand-in for OpenRouter
+- `host/build.sh` builds without the IDE, and `QEMU=1` builds for the emulator
+- The fonts are Inter and Noto Sans CJK HK, both under the SIL Open Font License
+  1.1. `host/makefont.py` and `host/makehan.py` render them. The audio chip and
+  display start-up follow Espressif's and Waveshare's published drivers.

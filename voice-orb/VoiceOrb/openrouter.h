@@ -1,0 +1,51 @@
+// The three OpenRouter calls that make up one turn. Plain C++.
+#pragma once
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "http.h"
+
+struct Settings {
+  std::string ssid, pass, key;
+  std::string chat = "google/gemini-3.5-flash-lite";
+  std::string hear = "qwen/qwen3-asr-1.7b";     // Cantonese, Mandarin, English and 27 more
+  std::string speak = "google/gemini-3.8-flash-lite-tts";
+  std::string voice = "Kore";
+  std::string prompt = DEFAULT_PROMPT;
+  bool search = false;
+  std::string zhSpeak = "google/gemini-3.8-flash-lite-tts", zhVoice = "Kore";   // for Chinese text
+  std::string ap;                               // password of the board's own setup network
+  std::string live = "openai/gpt-realtime-2.1-mini";   // hands-free; "off" uses the models above
+  std::string liveVoice;                        // empty: the model's own
+  static const char *const DEFAULT_PROMPT;
+};
+
+class History {
+ public:
+  void add(const char *role, const std::string &text);
+  void dropLast() { if (!turns_.empty()) turns_.pop_back(); }
+  void clear() { turns_.clear(); }
+  size_t size() const { return turns_.size(); }
+  const std::vector<std::pair<std::string, std::string>> &turns() const { return turns_; }
+ private:
+  std::vector<std::pair<std::string, std::string>> turns_;
+};
+
+// Each returns true on success. On failure `error` holds a line to show, or is
+// empty when the user cancelled.
+bool transcribe(Http &h, const Settings &s, const int16_t *pcm, size_t samples,
+                const Cancel &c, std::string &text, std::string &error);
+bool chat(Http &h, const Settings &s, const History &past, const Cancel &c,
+          const std::function<void(const std::string &)> &onText, std::string &error);
+bool say(Http &h, const Settings &s, const std::string &text, const Cancel &c,
+         const std::function<bool(const int16_t *, size_t)> &onAudio, std::string &error,   // 24 kHz mono
+         bool cantonese = false);               // read Chinese text the Cantonese way
+bool checkKey(Http &h, const Settings &s, std::string &error);
+
+std::string instructions(const Settings &s);     // the personality, and which language to answer in
+std::string explain(int status, const std::string &json, const char *stage);   // an error in words
+size_t base64(const uint8_t *in, size_t n, char *out);
+std::string unbase64(const std::string &s, size_t from, size_t to);
+std::string quoted(const std::string &s);       // JSON string with quotes
