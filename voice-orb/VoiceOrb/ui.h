@@ -1,8 +1,11 @@
 // Draws the orb, captions, volume and setup codes. Plain C++.
 #pragma once
 #include <stdint.h>
+#include <memory>
 #include <string>
 #include <vector>
+
+#include "faces.h"
 
 struct Font;
 
@@ -32,7 +35,10 @@ struct Menu {
   float progress = -1;          // 0..1
 };
 
+enum class Face { Orb, Eye, Pet };              // the looks to choose from
+
 struct View {
+  Face face = Face::Orb;
   Mode mode = Mode::Idle;
   float level = 0;              // 0..1, loudness of the mic or the voice
   std::string caption;          // under the orb, or under the code during setup
@@ -65,7 +71,7 @@ class Screen {
   struct Rgb { float r, g, b; };
   struct Look { Rgb c[3]; float radius, wobble, speed, react; };
   struct Placed { int x, y; const Font *font; const void *glyph; uint8_t alpha; int16_t clip = 0; uint8_t scale = 1; };
-  static Look look(Mode m);
+  static Look look(Mode m, Face f = Face::Orb);
   int layout(const std::string &s, const Font &f, int top, int maxLines, uint8_t alpha, bool draw, int step = 0);
   bool showsBattery() const { return v_.battery >= 0 && v_.mode != Mode::Setup; }
   void left(const std::string &s, const Font &f, int x, int baseline, int right, uint8_t alpha, int clip);
@@ -89,6 +95,9 @@ class Screen {
   void damageKeys();
   bool fresh_ = false;
   uint32_t key_[STRIPS] = {}, shown_[STRIPS] = {};      // what a strip holds besides the orb
+  uint32_t still_[STRIPS] = {}, shownStill_[STRIPS] = {};       // the pet moves in steps: the same number means the same picture
+  std::unique_ptr<Eye> eye_;                            // only the look in use takes memory
+  std::unique_ptr<Pet> pet_;
   int16_t half_[STRIPS] = {}, shownHalf_[STRIPS] = {};  // how far the orb reaches to each side
   int16_t radius_[1024][4];                             // of the three rings, in each direction
   uint32_t glow_[3][RINGS];

@@ -6,7 +6,7 @@
 
 class Picker {
  public:
-  enum Kind { LiveVoice, Chat, Voice, ChineseVoice, MODELS, Clock = MODELS, Keep, KINDS };
+  enum Kind { LiveVoice, Chat, Voice, ChineseVoice, MODELS, Clock = MODELS, Keep, Style, KINDS };
   enum Page { Closed, Menu, List, Dial, Story, Updates, Speed, Networks, Password };
   enum Event { Nothing, Changed, SetTime, Clear, Look, Install, Join, Setup };     // Look: is there an update?
   struct Option { const char *name, *about, *model, *voice; bool sure; };   // sure: always offered

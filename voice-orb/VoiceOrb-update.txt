@@ -1,7 +1,7 @@
 voice-orb-update 1
-build 3
-path /shoto-taishi/esp32-s3-amoled/voice-orb-3/voice-orb/VoiceOrb-update.bin
-size 3037872
-sha256 cc955d0cf77169c484fa1e8d7ace596d3f538562c15dd5334fc58940349736b9
-about The first update over Wi-Fi. Nothing else is new.
-sig MEYCIQDKx5jRDaAMm2XXpRF2YBPT4PTmLFZyVZT2tF+IhXLXsgIhAPiUp+DIJuDc0kFLP6X7E5La0wrKrNL94dMAC8I9V/VA
+build 4
+path /shoto-taishi/esp32-s3-amoled/v0.4.0.rc-1/voice-orb/VoiceOrb-update.bin
+size 3052752
+sha256 f3126e32ab6d7f7b7ae85e79574f43e538aae11dd25df86abefceb718eb7dc01
+about v0.4.0.rc-1: three looks, the orb, a red eye and a pixel pet. See Settings, Look.
+sig MEUCIBVkyXam+MA2O+zafxy7Cp7dIlVU4YK6hkWIeDAGPdDGAiEA5/I6rbHvX5Cd3RTENOKgNAeDTJRSzGPS0cAysM8gtOw=

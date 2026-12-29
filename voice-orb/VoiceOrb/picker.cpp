@@ -51,12 +51,15 @@ static const std::vector<Picker::Option> LISTS[Picker::KINDS] = {
      {"UTC", "", "UTC0", "", true}},
     {{"Kept on the board", "Swipe right from the orb to read", nullptr, nullptr, true},
      {"Off", "New words are not kept", "off", "", true},
-     {"Clear now", "Erases everything in it", "!", "", true}}};
-static const char *const TITLES[] = {"Hands-free", "Chat", "Voice", "Voice for Chinese", "Clock", "History"};
+     {"Clear now", "Erases everything in it", "!", "", true}},
+    {{"Orb", "Rings of light", nullptr, nullptr, true},
+     {"Red eye", "A calm lens, always watching", "eye", "", true},
+     {"Pixel pet", "A little fox. Naps when bored", "pet", "", true}}};
+static const char *const TITLES[] = {"Hands-free", "Chat", "Voice", "Voice for Chinese", "Clock", "History", "Look"};
 struct Place { std::string Settings::*model, Settings::*voice; };
 static const Place PLACES[] = {{&Settings::live, &Settings::liveVoice}, {&Settings::chat, nullptr},
                                {&Settings::speak, &Settings::voice}, {&Settings::zhSpeak, &Settings::zhVoice},
-                               {&Settings::clock, nullptr}, {&Settings::keep, nullptr}};
+                               {&Settings::clock, nullptr}, {&Settings::keep, nullptr}, {&Settings::look, nullptr}};
 
 const std::vector<Picker::Option> &Picker::options(int kind) { return LISTS[kind]; }
 
@@ -203,7 +206,7 @@ Picker::Event Picker::touch(bool down, float x, float y, uint32_t ms, Settings &
     s.*p.model = o.model ? o.model : def.*p.model;
     if (p.voice) s.*p.voice = o.model ? o.voice : def.*p.voice;
   }
-  go(Menu);
+  go(list_ == Style ? Closed : Menu);           // a new look is shown at once
   return same ? Nothing : Changed;
 }
 

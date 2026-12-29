@@ -8,7 +8,7 @@
 namespace update {
 
 enum class State { Unknown, Checking, None, Ready, Loading, Restarting, Failed };
-struct Info { State state = State::Unknown; int build = 0; std::string about, trouble; float progress = 0; bool failedBefore = false; };
+struct Info { State state = State::Unknown; int build = 0; std::string name, about, trouble; float progress = 0; bool failedBefore = false; };
 Info info();                                    // from any task
 
 void begin();                                   // first thing in setup()

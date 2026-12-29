@@ -2,10 +2,11 @@
 """Signs a built firmware file, so that orbs accept it as a wireless update.
 
   release.py new-key KEY.pem                 makes a signing key, and VoiceOrb/update_key.h to match
-  release.py sign KEY.pem APP.bin TAG "What is new, in one line"
+  release.py sign KEY.pem APP.bin "What is new, in one line"
 
-`sign` writes VoiceOrb-update.bin and VoiceOrb-update.txt next to this folder. Commit both, push the
-tag TAG and then the main branch: orbs read the .txt from main, and it points to the .bin at TAG.
+`sign` writes VoiceOrb-update.bin and VoiceOrb-update.txt next to this folder. Commit both, push a tag
+with the name of the version (ORB_NAME in version.h) and then the main branch: orbs read the .txt
+from main, and it points to the .bin at that tag.
 Keep KEY.pem private and out of the repository. Whoever has it can put firmware on every orb that has
 the matching update_key.h; without it, a new key has to be flashed with a cable. Needs `cryptography`.
 """
@@ -36,16 +37,18 @@ def new_key(path):
         f.write(header(key))
 
 
-def sign(path, app, tag, about, out=HOME):
+def sign(path, app, about, out=HOME):
     key = ser.load_pem_private_key(open(path, 'rb').read(), None)
     if open(HOME + '/VoiceOrb/update_key.h').read() != header(key):
         sys.exit('This key does not match VoiceOrb/update_key.h')
     data = open(app, 'rb').read()
     builds = set(re.findall(rb'ORB-BUILD=(\d+);', data))
-    if data[0] != 0xE9 or len(builds) != 1 or public(key) not in data:
+    names = set(re.findall(rb'ORB-NAME=([\w.\-]+);', data))
+    if data[0] != 0xE9 or len(builds) != 1 or len(names) != 1 or public(key) not in data:
         sys.exit('Not a Voice Orb firmware file with this key: ' + app)
-    if '\n' in about or not about or not re.fullmatch(r'[\w.\-]+', tag):
-        sys.exit('The description must be one line, and the tag plain')
+    tag = names.pop().decode()
+    if '\n' in about or not about or not re.fullmatch(r'v\d+\.\d+\.\d+(\.rc-\w+)?', tag):
+        sys.exit('The description must be one line, and the name like v1.2.3 or v1.2.3.rc-1')
     text = 'voice-orb-update 1\nbuild %d\npath %s/%s/voice-orb/VoiceOrb-update.bin\nsize %d\nsha256 %s\nabout %s\n' % (
         int(builds.pop()), REPO, tag, len(data), hashlib.sha256(data).hexdigest(), about)
     sig = key.sign(text.encode(), ec.ECDSA(hashes.SHA256()))
@@ -60,7 +63,7 @@ if __name__ == '__main__':
     a = sys.argv[1:]
     if len(a) == 2 and a[0] == 'new-key':
         new_key(a[1])
-    elif len(a) in (5, 6) and a[0] == 'sign':
+    elif len(a) in (4, 5) and a[0] == 'sign':
         sign(*a[1:])
     else:
         sys.exit(__doc__)

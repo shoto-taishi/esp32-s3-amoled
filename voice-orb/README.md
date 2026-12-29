@@ -14,7 +14,7 @@ question, let go. The words of the answer show on screen.
 | Hold the screen | Asks one question, for up to 30 seconds. Let go to send. Ends a hands-free chat |
 | Hold while it talks | Interrupts it with a new question |
 | Swipe up or down | Volume |
-| Swipe left | Settings: Wi-Fi, models, voices, clock, history, updates, speed |
+| Swipe left | Settings: Wi-Fi, models, voices, clock, history, look, updates, speed |
 | Swipe right | History: what you said and what it answered |
 | Press PWR briefly | Screen off. Press again for on. The answer to a held question keeps talking, a hands-free chat ends, and touch does nothing while it is off. Then the board sleeps |
 | Press BOOT | Starts a new conversation |
@@ -51,6 +51,8 @@ back. Changes are saved at once.
 - **Clock.** The orb sets it from the internet. Pick your time zone, or "Set by hand". A time
   set by hand stays until you pick a zone again. The clock chip keeps it running while the
   board is off.
+- **Look.** The orb, a red camera eye, or a pixel fox that naps when nothing happens. A new look shows at once.
+  See `looks.png`.
 - **History.** On, off, or "Clear now", which takes a second tap.
 - **Updates.** Shows the version, and gets the next one over Wi-Fi: see below.
 - **Speed.** What the orb measured about itself since it started: see "Speed".
@@ -202,11 +204,14 @@ slots of 6 MB, from `partitions.csv` next to the sketch.
 
 ## Publish a wireless update
 
-1. Raise `ORB_BUILD` in `VoiceOrb/version.h` and build.
-2. `host/release.py sign KEY.pem app.bin TAG "What is new"` writes `VoiceOrb-update.bin` and the
-   signed `VoiceOrb-update.txt`.
-3. Commit both, push the tag `TAG`, then push `main`. Orbs read the `.txt` on `main`, which points
-   to the `.bin` at the tag. GitHub may take 5 minutes to show it.
+1. In `VoiceOrb/version.h`, set `ORB_NAME`, which people see, and raise `ORB_BUILD`, which orbs
+   compare. A version that still has to prove itself on a real orb is `v0.4.0.rc-1`, the next try
+   `v0.4.0.rc-2`, and the one that works `v0.4.0`. Each of them gets a higher `ORB_BUILD`. Build it.
+2. `host/release.py sign KEY.pem app.bin "What is new"` writes `VoiceOrb-update.bin` and the signed
+   `VoiceOrb-update.txt`.
+3. Commit both, push a tag with exactly the name of the version, then push `main`. Orbs read the
+   `.txt` on `main`, which points to the `.bin` at the tag. GitHub may take 5 minutes to show it.
+4. Add a GitHub release on that tag with the `.bin` files, marked as a pre-release if it is an `rc`.
 
 The signing key is not in this repository, and must never be. To run your own updates, make your
 own key with `host/release.py new-key`, change the address in `update.cpp`, and flash once by cable.
@@ -214,6 +219,7 @@ own key with `host/release.py new-key`, change the address in `update.cpp`, and 
 ## Files
 
 - `VoiceOrb/` the firmware. `http`, `ws`, `live`, `openrouter`, `speech`, `picker`, `diary` and `ui` are plain C++
+- `faces` draws the red eye and the pixel pet. To add a look, see `Face` in `ui.h` and the last list in `picker.cpp`
 - `host/test.cpp` tests those against `host/mock.js`, a stand-in for OpenRouter
 - `host/release.py` signs a version for wireless updates; `update`, `release.h` and `perf.h` are the orb's side
 - `host/build.sh` builds without the IDE, and `QEMU=1` builds for the emulator

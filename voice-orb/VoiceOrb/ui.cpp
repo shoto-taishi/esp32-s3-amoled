@@ -9,7 +9,7 @@
 
 namespace ui {
 
-static constexpr int CX = W / 2, CY = 172;
+static constexpr int CX = W / 2, CY = 172, PET_Y = CY - 125;
 static constexpr float TAU = 6.2831853f;
 
 static uint32_t decode(const std::string &s, size_t &i) {
@@ -79,7 +79,11 @@ void Screen::begin(uint32_t *lut) {
   now_ = look(Mode::Idle);
 }
 
-Screen::Look Screen::look(Mode m) {
+Screen::Look Screen::look(Mode m, Face f) {
+  if (f == Face::Eye) {                         // the battery and the charge ring go with the lens
+    const float k = m == Mode::Idle ? .75f : m == Mode::Trouble ? .55f : 1;
+    return {{{220 * k, 40 * k, 25 * k}, {200 * k, 45 * k, 30 * k}, {150 * k, 20 * k, 20 * k}}, 78, 4, 1, 0};
+  }
   switch (m) {
     case Mode::Waiting:   return {{{0, 175, 130}, {20, 100, 205}, {90, 205, 165}}, 80, 4, .8f, 30};
     case Mode::Listening: return {{{0, 215, 150}, {30, 120, 255}, {120, 255, 190}}, 88, 6, 1.6f, 30};
@@ -141,7 +145,7 @@ void Screen::frame(const View &v, float dt) {
   fade_ = fminf(1, fade_ + dt * 5);
   v_ = v;
 
-  const Look to = look(v.mode);
+  const Look to = look(v.mode, v.face);
   const float k = 1 - expf(-dt * 6);
   auto ease = [k](float &a, float b) { a += (b - a) * k; if (fabsf(b - a) < .05f) a = b; };
   for (int i = 0; i < 3; i++) { ease(now_.c[i].r, to.c[i].r); ease(now_.c[i].g, to.c[i].g); ease(now_.c[i].b, to.c[i].b); }
@@ -150,7 +154,18 @@ void Screen::frame(const View &v, float dt) {
   t_ += dt * now_.speed;
 
   // Three wobbling rings; each has its own shape, and loudness pushes them apart.
-  if (v.mode != Mode::Setup && !v.menu.page) {
+  if (v.face != Face::Eye) eye_.reset();
+  if (v.face != Face::Pet) pet_.reset();
+  if (v.mode == Mode::Setup || v.menu.page) {}
+  else if (v.face == Face::Eye) {
+    if (!eye_) eye_.reset(new Eye);
+    eye_->frame(v.mode, level_, dt);
+    reach_ = Eye::REACH;
+  } else if (v.face == Face::Pet) {
+    if (!pet_) pet_.reset(new Pet);
+    pet_->frame(v.mode, level_, {now_.c[0].r, now_.c[0].g, now_.c[0].b}, dt);
+    reach_ = 0;
+  } else {
     float top = 0;
     for (int l = 0; l < 3; l++) {
       const float ph = l * 2.1f, amp = now_.wobble + level_ * now_.react * .45f;
@@ -249,11 +264,18 @@ void Screen::damageKeys() {
     const int a = s * ROWS, b = a + ROWS - 1, dy = CY < a ? a - CY : CY > b ? CY - b - 1 : 0;
     const float in = far * far - (float)dy * dy;
     half_[s] = orb && in > 0 ? (int16_t)fminf(BOX / 2, ceilf(sqrtf(in)) + 1) : 0;
+    still_[s] = 0;
+    if (orb && pet_ && b >= PET_Y && a < PET_Y + Pet::TALL) {
+      if (half_[s] < Pet::WIDE / 2) half_[s] = Pet::WIDE / 2;
+      if (ring_ <= 0) still_[s] = pet_->key(a - PET_Y, ROWS);
+    }
   }
 }
 
 bool Screen::damage(int s, int &x0, int &x1) {
-  const int h = half_[s] > shownHalf_[s] ? half_[s] : shownHalf_[s];
+  int h = half_[s] > shownHalf_[s] ? half_[s] : shownHalf_[s];
+  if (still_[s] && still_[s] == shownStill_[s]) h = 0;
+  shownStill_[s] = still_[s];
   const bool all = !fresh_ || key_[s] != shown_[s];
   shown_[s] = key_[s];
   shownHalf_[s] = half_[s];
@@ -414,6 +436,8 @@ void Screen::menuRow(int y, uint16_t *line) const {
 
 void Screen::orbRow(int y, uint32_t *acc) const {
   const int ly = y - (CY - BOX / 2);
+  if (pet_) { pet_->row(y - PET_Y, acc + CX - Pet::WIDE / 2); return; }
+  if (eye_) { if (ly >= 0 && ly < BOX) eye_->row(y - CY, lut_ + ly * BOX, BOX / 2, acc + CX - BOX / 2); return; }
   const float dy = y - CY + .5f, in = reach_ * reach_ - dy * dy;
   if (ly < 0 || ly >= BOX || in <= 0) return;
   const int half = (int)sqrtf(in);
@@ -451,6 +475,7 @@ void Screen::ringRow(int y, uint32_t *acc) const {
       float light = at <= fill_ ? .75f : .13f, white = 0;
       if (glint >= 0 && at <= fill_) { const float d = glint - at; if (d >= 0 && d < .12f) white = 150 * (1 - d / .12f); }
       auto ch = [&](float q) { const float o = (q * light + (at <= fill_ ? 30 : 12) + white) * edge * ring_; return (uint32_t)(o > 255 ? 255 : o); };
+      if (pet_ && acc[CX - BOX / 2 + x]) continue;                            // the pet sits in front
       acc[CX - BOX / 2 + x] += ch(c.r) << 20 | ch(c.g) << 10 | ch(c.b);
     }
 }
@@ -458,7 +483,7 @@ void Screen::ringRow(int y, uint32_t *acc) const {
 static const uint8_t DITHER[4] = {0, 5, 7, 2};
 
 bool Screen::orbOnly(int y0, int rows, int x0, int x1) const {
-  if (v_.menu.page || v_.mode == Mode::Setup || ring_ > 0) return false;
+  if (eye_ || pet_ || v_.menu.page || v_.mode == Mode::Setup || ring_ > 0) return false;
   if ((showsBattery() && y0 < 44 && y0 + rows > 32) || (v_.volume >= 0 && y0 < 20 && y0 + rows > 14)) return false;
   for (const Placed &p : text_) {
     const Glyph &g = *(const Glyph *)p.glyph;

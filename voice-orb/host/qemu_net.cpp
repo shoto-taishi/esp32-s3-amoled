@@ -118,6 +118,9 @@ bool __wrap__ZN6portal4loadER8Settings(Settings &s) {
   if (!had) { s.ssid = "Home net"; s.pass = "p w"; s.key = "sk-or-test"; s.speak = "hexgrad/kokoro-82m"; s.voice = "af_heart"; s.ap = "12345678"; portal::store(s); }
   return true;
 #endif
+#ifdef LOOK_TEST
+  s.look = LOOK_TEST == 1 ? "eye" : "pet";
+#endif
   s.ssid = "emu"; s.key = "sk-or-test"; s.speak = "hexgrad/kokoro-82m"; s.voice = "af_heart";
 #ifdef ROAM_TEST
   s.ssid = "Home net"; s.pass = "p1"; s.nets = "Cafe\tp3\nHotel\tp2\n";

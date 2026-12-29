@@ -1323,7 +1323,7 @@ static void describe(ui::View &v) {
 static void showFacts(const Charge &power) {
   const update::Info u = update::info();
   auto &f = picker.facts;
-  const std::string mine = "Version " + std::to_string(BUILD), next = "Version " + std::to_string(u.build);
+  const std::string mine = ORB_NAME, next = u.name;
   const bool strong = !power.ok || power.usb || power.percent >= 30;
   f.ready = f.installs = f.busy = false;
   f.progress = -1;
@@ -1371,7 +1371,7 @@ static void showFacts(const Charge &power) {
   };
   rate("Battery, awake", false);
   rate("Battery, asleep", true);
-  snprintf(b, sizeof b, "v%d, %u KB free", BUILD, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024)); row("Version, memory", b);
+  snprintf(b, sizeof b, "%s, %u KB free", ORB_NAME, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024)); row("Version", b);
 }
 
 // A new version must show within a few minutes that the screen and touch work, and that it can
@@ -1602,6 +1602,7 @@ void loop() {
     return;
   }
 
+  v.face = settings.look == "eye" ? ui::Face::Eye : settings.look == "pet" ? ui::Face::Pet : ui::Face::Orb;
   screen.frame(v, (now - last) / 1000.0f);
   last = now;
   drawScreen();

@@ -33,7 +33,7 @@ static SemaphoreHandle_t lock = xSemaphoreCreateMutex();
 static Info now;
 #define TEXT_(x) #x
 #define TEXT(x) TEXT_(x)
-static const char MARK[] = "ORB-BUILD=" TEXT(ORB_BUILD) ";";            // host/release.py looks for this
+static const char MARK[] = "ORB-BUILD=" TEXT(ORB_BUILD) "; ORB-NAME=" ORB_NAME ";";      // host/release.py looks for this
 static Release found;
 static volatile bool trial = false;
 static TaskHandle_t guard = nullptr;
@@ -67,7 +67,7 @@ void begin() {
   else if (trying) {
     if (trying > BUILD) {
       save("failed", trying);
-      word = "Version " + std::to_string(trying) + " did not work, so version " + std::to_string(BUILD) + " is back.";
+      word = "The new version did not work, so " ORB_NAME " is back.";
       Serial.printf("update: %s\n", word.c_str());
     }
     save("trying", 0);
@@ -82,7 +82,7 @@ void prove() {
   if (guard) xTaskNotifyGive(guard);
   save("trying", 0);
   save("failed", 0);
-  word = "Updated to version " + std::to_string(BUILD);
+  word = "Updated to " ORB_NAME;
   Serial.println("update: this version works, kept");
 }
 std::string news() { std::string w; w.swap(word); return w; }
@@ -124,8 +124,8 @@ bool check() {
   if (r.build > BUILD && (!to || r.size > to->size)) return failed("The next version is too big for this memory layout. It needs a cable once.");
   found = r;
   const bool again = saved("failed") == r.build;
-  set([&](Info &n) { n.state = r.build > BUILD ? State::Ready : State::None; n.build = r.build; n.about = r.about; n.failedBefore = again; });
-  Serial.printf("update: version %d is %s\n", r.build, r.build > BUILD ? "ready" : "not newer");
+  set([&](Info &n) { n.state = r.build > BUILD ? State::Ready : State::None; n.build = r.build; n.name = r.name(); n.about = r.about; n.failedBefore = again; });
+  Serial.printf("update: %s (%d) is %s\n", r.name().c_str(), r.build, r.build > BUILD ? "ready" : "not newer");
   return true;
 }
 

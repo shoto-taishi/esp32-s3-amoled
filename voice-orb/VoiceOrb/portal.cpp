@@ -31,7 +31,7 @@ static const Item ITEMS[] = {{"ssid", &Settings::ssid}, {"pass", &Settings::pass
                              {"voice", &Settings::voice}, {"prompt", &Settings::prompt},
                              {"ap", &Settings::ap}, {"zhspeak", &Settings::zhSpeak}, {"zhvoice", &Settings::zhVoice},
                              {"live", &Settings::live}, {"livevoice", &Settings::liveVoice}, {"nets", &Settings::nets},
-                             {"clock", &Settings::clock}, {"keep", &Settings::keep}, {"wifi", &Settings::wifi}};     // the order is part of the copy's format: only append
+                             {"clock", &Settings::clock}, {"keep", &Settings::keep}, {"wifi", &Settings::wifi}, {"look", &Settings::look}};     // the order is part of the copy's format: only append
 static constexpr uint8_t COUNT = sizeof ITEMS / sizeof *ITEMS;
 static constexpr uint32_t MAGIC = 0x3142524F;   // "ORB1"
 static constexpr size_t COPY_SIZE = 16384;

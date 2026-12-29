@@ -126,13 +126,13 @@ static void more(Tcp &, Http &h) {
     CHECK(tap(100, 100) == P::Changed && k.chat == Settings().chat); tap(100, 266); CHECK(tap(100, 100) == P::Nothing && p.page() == P::Menu);
     CHECK(drag(100, 200, 260, 205) == P::Nothing && !p.isOpen());     // sideways: back
     p.openMenu(t); tap(100, 176); CHECK(p.list() == P::LiveVoice); drag(260, 200, 100, 190); CHECK(p.page() == P::Menu); tap(60, 40); CHECK(!p.isOpen());
-    auto low = [&] { drag(100, 440, 100, 90); drag(100, 440, 100, 90); }; p.openMenu(t); low(); tap(100, 170); CHECK(p.list() == P::Clock); drag(100, 400, 100, 50); tap(100, 380); CHECK(k.clock != "HKT-8" && k.clock != "hand" && p.page() == P::Menu); printf("  zone %s\n", k.clock.c_str());
-    low(); tap(100, 170); CHECK(tap(100, 170) == P::Nothing && p.wantsDial() && !p.wantsDial()); p.openDial(23, 59);
+    auto low = [&] { drag(100, 440, 100, 90); drag(100, 440, 100, 90); }; p.openMenu(t); low(); tap(100, 100); CHECK(p.list() == P::Clock); drag(100, 400, 100, 50); tap(100, 380); CHECK(k.clock != "HKT-8" && k.clock != "hand" && p.page() == P::Menu); printf("  zone %s\n", k.clock.c_str());
+    low(); tap(100, 100); CHECK(tap(100, 170) == P::Nothing && p.wantsDial() && !p.wantsDial()); p.openDial(23, 59);
     tap(90, 110); CHECK(p.hour() == 0); tap(90, 290); CHECK(p.hour() == 23); tap(270, 110); CHECK(p.minute() == 0 && p.hour() == 23); tap(270, 290); CHECK(p.minute() == 59);
     for (int i = 0; i < 60; i++) p.touch(true, 270, 110, t += 30, k);
     p.touch(false, 0, 0, t += 30, k); CHECK(p.minute() > 5 && p.minute() < 20);
     CHECK(tap(180, 390) == P::SetTime && k.clock == "hand" && p.page() == P::Menu);
-    low(); tap(100, 240); CHECK(p.list() == P::Keep); CHECK(tap(100, 230) == P::Nothing); p.view(k, "", m); CHECK(m.rows[2].small.find("again") != std::string::npos); CHECK(tap(100, 230) == P::Clear && p.page() == P::Story);
+    low(); tap(100, 170); CHECK(p.list() == P::Keep); CHECK(tap(100, 230) == P::Nothing); p.view(k, "", m); CHECK(m.rows[2].small.find("again") != std::string::npos); CHECK(tap(100, 230) == P::Clear && p.page() == P::Story);
     p.openStory(t); p.glide(.03f, 0, k); p.glide(.03f, 2000, k); p.view(k, "", m); CHECK(m.scroll > 1600); drag(100, 100, 100, 300); p.view(k, "", m); CHECK(m.scroll < 1500 && m.scroll > 500); drag(100, 200, 300, 200); CHECK(!p.isOpen());
     // Updates and speed are the last two rows, and an update that waits is the first.
     p.openMenu(t); low(); CHECK(tap(100, 400) == P::Nothing && p.page() == P::Speed); p.facts.speed = {{"a", "b"}}; p.view(k, "", m); CHECK(m.lines.size() == 1); tap(100, 40);
@@ -154,9 +154,42 @@ static void more(Tcp &, Http &h) {
     using F = WifiFail; CHECK(wifiProblem({}).empty()); CHECK(wifiProblem({{"A", F::Away}, {"B", wifiFail(15)}}) == "Wrong password for \"B\"."); CHECK(wifiProblem({{"A", F::Away}, {"B", F::Away}}).find("None of your 2") == 0); CHECK(wifiProblem({{"A", wifiFail(201)}}).find("Can't find \"A\"") == 0); CHECK(wifiProblem({{"A", F::NoAddress}, {"B", wifiFail(5)}}).find("\"A\" let") == 0);
   }
 }
+// Every look, while everything changes at random: drawing only what moved must give the whole picture.
+static void looks() {
+  using namespace ui;
+  static uint32_t lut[Screen::BOX * Screen::BOX]; static uint16_t shown[W * H], part[W * Screen::ROWS], full[W * Screen::ROWS];
+  Screen sc; sc.begin(lut); View v; srand(5); long sent = 0, wrong = 0, by[3] = {}, frames[3] = {};
+  v.caption = "Tap to chat"; v.time = "21:17"; v.battery = 50;
+  for (int i = 0; i < 6000; i++) {
+    if (rand() % 60 == 0) v.face = (Face)(rand() % 3);
+    if (rand() % 25 == 0) v.mode = (Mode)(rand() % 7);
+    if (rand() % 90 == 0) { v.charging = v.ring = rand() % 2; }
+    if (rand() % 80 == 0) v.menu.page = rand() % 3 ? Menu::None : Menu::List;
+    v.level = v.mode == Mode::Listening || v.mode == Mode::Speaking ? rand() % 100 / 99.f : 0;
+    sc.frame(v, .02f);
+    for (int s = 0; s < H / Screen::ROWS; s++) {
+      int x0, x1; const int y0 = s * Screen::ROWS;
+      if (sc.damage(s, x0, x1)) {
+        CHECK(x0 >= 0 && x1 <= W && !(x0 & 1) && !(x1 & 1)); sc.strip(y0, Screen::ROWS, part, x0, x1); sent += x1 - x0; by[(int)v.face] += x1 - x0;
+        for (int y = 0; y < Screen::ROWS; y++) memcpy(shown + (y0 + y) * W + x0, part + y * (x1 - x0), (x1 - x0) * 2);
+      }
+      sc.strip(y0, Screen::ROWS, full); wrong += memcmp(full, shown + y0 * W, sizeof full) != 0;
+    }
+    frames[(int)v.face]++;
+  }
+  CHECK(!wrong); for (int f = 0; f < 3; f++) printf("  look %d sends %.0f%% of the screen a frame\n", f, by[f] * 100. * Screen::ROWS / frames[f] / (W * H));
+  Settings k; Picker p; p.openMenu(1); Menu m; uint32_t t = 1; bool seen = false;
+  auto drag = [&](int y0, int y1) { p.touch(true, 100, y0, t += 50, k); p.touch(true, 100, y1, t += 300, k); p.touch(false, 0, 0, t += 300, k); };
+  for (int y = 100; y < 440; y += 38) { p.openMenu(t); drag(440, 90); drag(440, 90); drag(y, y); if (p.list() == Picker::Style) { seen = true; drag(240, 240); CHECK(k.look == "pet" && !p.isOpen()); break; } }
+  CHECK(seen);
+}
 static void updates() {
   const std::string good = "voice-orb-update 1\nbuild 3\npath /a/b/c.bin\nsize 3000000\nsha256 " + std::string(62, '0') + "af\nabout New things: 你好\n", sig = "sig QUJD\n";
   Release r; CHECK(r.read(good + sig) && r.build == 3 && r.size == 3000000 && r.sha[31] == 0xAF && r.path == "/a/b/c.bin" && r.about == "New things: 你好" && r.signedBytes == good.size() && r.sig == "QUJD");
+  r.path = "/o/r/v0.4.0.rc-1/voice-orb/x.bin"; CHECK(r.name() == "v0.4.0.rc-1");
+  r.path = "/o/r/voice-orb-3/voice-orb/x.bin"; CHECK(r.name() == "Version 3");
+  r.path = "/v1"; CHECK(r.name() == "Version 3");
+  CHECK(r.read(good + sig));
   CHECK(!r.read(good)); CHECK(!r.read("")); CHECK(!r.read(good + sig + "build 9\n")); CHECK(!r.read(good + "build 9\n" + sig)); CHECK(!r.read("x" + good + sig)); CHECK(!r.read(good + "extra 1\n" + sig));
   for (size_t i = 0; i < good.size(); i++) CHECK(!r.read(good.substr(0, i)));
   srand(2); for (int i = 0; i < 100000; i++) { std::string b = good + sig; for (int k = rand() % 4 + 1; k--;) b[rand() % b.size()] = rand(); r.read(b); }
@@ -171,6 +204,7 @@ static void updates() {
 }
 int main() {
   updates();
+  looks();
   Tcp t; Http h(t); Settings s; s.key = "sk-or-test"; std::string e, text;
   Cancel no = [] { return false; };
   CHECK(checkKey(h, s, e));
