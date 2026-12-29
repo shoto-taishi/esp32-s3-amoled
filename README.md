@@ -14,6 +14,11 @@ Wi-Fi passwords and the OpenRouter key are entered on the board's setup page and
 not in the source. A full backup of the board's flash contains them and the chat history, so never commit
 one. `.gitignore` blocks every `.bin` except the three firmware files built here.
 
-## Third-party parts
+## Licence
 
-Fonts and libraries keep their own licences: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The code in this repository is under the [MIT licence](LICENSE): anyone may use, change and
+share it, as long as they keep the copyright notice.
+
+That does not cover the third-party parts, which keep their own licences: the font data in
+`voice-orb/VoiceOrb/font.h` and `font_han.h` (SIL Open Font License 1.1), and the libraries
+built into the `.bin` files. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
