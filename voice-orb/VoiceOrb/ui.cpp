@@ -216,6 +216,10 @@ void Screen::frame(const View &v, float dt) {
     layout(v.note, FONT_SMALL, 438 - n * FONT_SMALL.line, 3, 150, true);
   }
   if (!v.time.empty() && !v.menu.page && v.mode != Mode::Setup) left(v.time, FONT_SMALL, 46, 44, W, 170, 0);
+  if (!v.menu.page && v.mode != Mode::Setup) {  // further out than the line above, clear of the ring and the pet's ears
+    left(v.cost, FONT_SMALL, 36, 65, W, 130, 0);
+    left(v.context, FONT_SMALL, W - 36 - width(v.context, FONT_SMALL), 65, W, 130, 0);
+  }
   if (showsBattery()) {                         // clear of the rounded corner and the volume bar
     const std::string s = std::to_string(v.battery) + "%";
     int w = 0;

@@ -1,7 +1,7 @@
 voice-orb-update 1
-build 5
-path /shoto-taishi/esp32-s3-amoled/v0.4.0/voice-orb/VoiceOrb-update.bin
-size 3052736
-sha256 1504a93122980103b1761f448d49c7f1ac29284da6f3cae0a63b31a671f2690c
-about The same as rc-1, now tried on a real orb.
-sig MEQCICRBoPRaF1M8sfff0jxwjwwZPyyIVe77uHy4mh5v4FMMAiB3XKJ8jos9irCwEX6KXi7RyKjkfpP5YY6fmHQazPzSXA==
+build 6
+path /shoto-taishi/esp32-s3-amoled/v0.5.0.rc-1/voice-orb/VoiceOrb-update.bin
+size 3056784
+sha256 0cff674f1c4a43138f392803dc1107f9325da459deceea246e2c6aa10ae0fac7
+about Shows what the chat has cost and its context, and no more beep at start-up.
+sig MEUCIGEmtynZLACPnV/r/MxIx+gFO0GCQhEcxk+OIOBQCYGLAiEAy+PW2gOet7VVdSOA17VqAuCXQHT+56HWCYsYPuvjcHU=

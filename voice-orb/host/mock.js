@@ -4,6 +4,8 @@ const log = [];
 let kill = false;
 const PCM = (n) => { const b = Buffer.alloc(n * 2); for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(9000 * Math.sin(i * 0.11)), i * 2); return b; };
 const fail = (res, code, message) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: { code, message } })); };
+const gens = {}; let made = 0;
+const generation = (cost) => { const id = `gen-${++made}-aB3`; gens[id] = { at: Date.now(), cost }; return id; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const server = http.createServer(async (req, res) => {
   const parts = []; for await (const c of req) parts.push(c);
@@ -26,6 +28,12 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.headers.authorization !== 'Bearer sk-or-test' && req.headers.authorization !== 'Bearer sk-or-hk') return fail(res, 401, 'No auth credentials found');
   if (body.length !== Number(req.headers['content-length'] || 0)) return fail(res, 400, 'length');
+  // What a request cost: like the real one, it does not know at once.
+  if (req.url.startsWith('/api/v1/generation?id=')) {
+    const id = decodeURIComponent(req.url.split('=')[1]), g = gens[id];
+    if (!g || Date.now() - g.at < 400) return fail(res, 404, 'Generation not found');
+    res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ data: { id, total_cost: g.cost, usage: g.cost, api_type: 'completions' } }));
+  }
   if (req.url === '/api/v1/key') { res.setHeader('Content-Type', 'application/json'); return res.end('{"data":{"label":"x"}}'); }
   let j; try { j = JSON.parse(body); } catch (e) { return fail(res, 400, 'bad json ' + e.message); }
   // From Hong Kong: whatever OpenAI, Google and Anthropic make is closed.
@@ -39,22 +47,23 @@ const server = http.createServer(async (req, res) => {
     if (w.toString('latin1', 0, 4) !== 'RIFF' || w.readUInt32LE(24) !== 16000 || w.readUInt32LE(40) !== w.length - 44 || w.readUInt32LE(4) !== w.length - 8) return fail(res, 400, 'bad wav');
     let sum = 0; for (let i = 44; i < w.length; i += 2) sum = (sum + w.readInt16LE(i) + 65536) % 65521;
     res.setHeader('Content-Type', 'application/json');
-    return res.end(JSON.stringify({ text: `${j.model.startsWith('qwen/') ? 'language Cantonese<asr_text>' : ''} samples ${(w.length - 44) / 2} sum ${sum}`, usage: { seconds: 1 } }));
+    return res.end(JSON.stringify({ text: `${j.model.startsWith('qwen/') ? 'language Cantonese<asr_text>' : ''} samples ${(w.length - 44) / 2} sum ${sum}`, usage: { seconds: 1, cost: 0.00002 } }));
   }
   if (req.url === '/api/v1/chat/completions') {
     if (j.model === 'none/none') return fail(res, 404, 'No endpoints found for none/none.');
     if (!j.stream && j.max_tokens === 16) { res.setHeader('Content-Type', 'application/json'); return res.end('{"choices":[{"message":{"content":"OK"}}]}'); }
     if (!j.provider || j.provider.sort !== 'latency') return fail(res, 400, 'sort');
     if (!j.stream || j.messages[0].role !== 'system') return fail(res, 400, 'shape');
+    const gen = generation(0.0004);
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.write(': OPENROUTER PROCESSING\n\n');
     const last = j.messages[j.messages.length - 1].content;
     if (last === 'midfail') { res.write('data: {"error":{"code":502,"message":"Provider disconnected"},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}\n\n'); return res.end('data: [DONE]\n\n'); }
-    if (last === 'slow') { for (let i = 0; i < 50; i++) { res.write(`data: {"choices":[{"delta":{"content":"word "}}]}\n\n`); await sleep(100); } return res.end(); }
+    if (last === 'slow') { for (let i = 0; i < 50; i++) { res.write(`data: {"id":"${gen}","choices":[{"delta":{"content":"word "}}]}\n\n`); await sleep(100); } return res.end(); }
     if (j.messages[0].role === 'system' && !j.messages[0].content.includes('Hong Kong Cantonese')) return fail(res, 400, 'no language rule');
     const canto = process.env.CANTO && '梗係可以啦！你想去邊度食嘢呀？我諗住去旺角食雲吞麵，之後再飲杯凍檸茶，你話好唔好？𨋢門口等啦。';
     const text = canto || `You said: "${last}" (${j.messages.length}). That is 3.5 times nicer than **expected**, naïve café! Ünïcode 日本語 too.\nBye.`;
-    const all = Buffer.from([...text.match(/.{1,5}/gsu)].map((t) => 'data: ' + JSON.stringify({ choices: [{ delta: { content: t } }] }) + '\r\n\r\n').join('') + 'data: [DONE]\n\n');
+    const all = Buffer.from([...text.match(/.{1,5}/gsu)].map((t) => 'data: ' + JSON.stringify({ choices: [{ delta: { content: t } }] }) + '\r\n\r\n').join('') + 'data: ' + JSON.stringify({ id: gen, choices: [{ delta: { content: '' }, finish_reason: 'stop' }], usage: { prompt_tokens: 600 * j.messages.length, completion_tokens: 40, total_tokens: 1, cost: 0.0004 } }) + '\n\ndata: [DONE]\n\n');
     for (let i = 0; i < all.length; i += 37) { res.write(all.subarray(i, i + 37)); if (i % 5 === 0) await sleep(1); }  // cuts inside characters
     return res.end();
   }
@@ -62,6 +71,7 @@ const server = http.createServer(async (req, res) => {
     if (j.response_format !== 'pcm' || !j.voice || !j.input) return fail(res, 400, 'shape');
     if (j.model.startsWith('gone/')) return fail(res, 404, 'No endpoints found');
     if (j.model === 'wav/x') { const p = PCM(24000), w = Buffer.alloc(56 + p.length); w.write('RIFF'); w.write('WAVEfmt ', 8); w.writeUInt32LE(16, 16); w.writeUInt16LE(1, 20); w.writeUInt16LE(1, 22); w.writeUInt32LE(24000, 24); w.writeUInt16LE(16, 34); w.write('LIST', 36); w.writeUInt32LE(4, 40); w.write('data', 48); p.copy(w, 56); res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(w); }
+    res.setHeader('X-Generation-Id', generation(0.0008));
     const rate = j.model.startsWith('rate/') ? 16000 : 24000;
     res.writeHead(200, { 'Content-Type': j.model === 'mp3/x' ? 'audio/mpeg' : rate === 24000 ? 'audio/pcm' : 'audio/pcm;rate=16000;channels=1' });
     const p = PCM(rate); for (let i = 0; i < p.length; i += 4097) { res.write(p.subarray(i, i + 4097)); await sleep(1); }   // odd pieces
@@ -98,7 +108,7 @@ server.on('upgrade', (req, sock) => {
       say({ type: 'response.output_audio.delta', response_id: 'r' + id, item_id: 'i' + id, content_index: 0, delta: PCM(24000 * secs / 30).toString('base64') });
       await sleep(60);
     }
-    if (active && id === reply) { active = false; say({ type: 'openrouter.session.cost', cost_dollars: 0.02 * turns, duration_ms: 1 }); say({ type: 'response.done', response: { id: 'r' + id, status: 'completed' } }); if (model === 'drop/live') drop(1012, 'server_restart'); }
+    if (active && id === reply) { active = false; say({ type: 'openrouter.session.cost', cost_dollars: 0.02 * turns, duration_ms: 1 }); say({ type: 'response.done', response: { id: 'r' + id, status: 'completed', usage: { total_tokens: 1500 * turns, input_tokens: 1400 * turns, output_tokens: 100 * turns } } }); if (model === 'drop/live') drop(1012, 'server_restart'); }
   };
   const cancel = () => { if (active) { active = false; say({ type: 'response.done', response: { id: 'r' + reply, status: 'cancelled' } }); } };
   const on = (j) => {

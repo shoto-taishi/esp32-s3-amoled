@@ -20,6 +20,21 @@ question, let go. The words of the answer show on screen.
 | Press BOOT | Starts a new conversation |
 | Hold BOOT for 2 seconds | Opens or leaves the setup page |
 
+## Cost and context
+
+Below the clock is what this conversation has cost so far, in US dollars: listening, thinking and
+speaking together, as OpenRouter bills them. Below the battery is its context, the number of tokens
+(bits of words) that the model read and wrote for the last answer. Both start from zero when you press
+BOOT for a new conversation, and at a restart.
+
+- The voice's price is only known a few seconds after it spoke, so the number may still rise a little
+  after an answer. A "+" behind it means that OpenRouter would not say what some part cost.
+- In a hands-free chat it is OpenRouter's running estimate.
+- The orb sends at most the last 20 things said, so the context levels off. In a hands-free chat the
+  model remembers the sound as well, and it grows until the chat ends.
+- The tests that a list of models makes are not counted. The total for your key is on
+  https://openrouter.ai/activity.
+
 ## Hands-free chat
 
 The orb is calm and green while it waits for you, and livelier when it hears you.
@@ -181,11 +196,8 @@ not the default because OpenAI switches it off on 6 January 2027.
 ## If something is off
 
 - The screen shows errors in words, such as a wrong key or no credit.
-- No sound: the board chimes at start-up. Until it has once heard its own chime
-  through the mic, it shows "Speaker test" with two numbers for 15 seconds: the
-  chime in the mic with the amplifier on, and off. "Passed" means the speaker
-  works. If the mic heard no chime on several starts, suspect the speaker or its
-  connection. Swipe up for more volume; it beeps when you let go.
+- No sound: swipe up on the screen. It beeps when you let go. If you hear no beep at full volume,
+  suspect the speaker or its connection.
 - It does not hear you: raise the mic gain, `w(0x16, 0x03)` in `audio.cpp` (up to `0x07`).
 - The voice sounds too slow or too fast: that model does not use 24 kHz. Pick another.
 - The screen shows Latin letters, about 11,000 Chinese characters (traditional,
@@ -221,6 +233,7 @@ own key with `host/release.py new-key`, change the address in `update.cpp`, and 
 - `VoiceOrb/` the firmware. `http`, `ws`, `live`, `openrouter`, `speech`, `picker`, `diary` and `ui` are plain C++
 - `faces` draws the red eye and the pixel pet. To add a look, see `Face` in `ui.h` and the last list in `picker.cpp`
 - `host/test.cpp` tests those against `host/mock.js`, a stand-in for OpenRouter
+- `usage.h` adds up the cost and the context
 - `host/release.py` signs a version for wireless updates; `update`, `release.h` and `perf.h` are the orb's side
 - `host/build.sh` builds without the IDE, and `QEMU=1` builds for the emulator
 - The fonts are Inter and Noto Sans CJK HK, both under the SIL Open Font License

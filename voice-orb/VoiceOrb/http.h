@@ -33,6 +33,7 @@ class Http {
   int read(void *buf, size_t n);                // >0 bytes, 0 end of body, -1 failed or cancelled
   std::string readAll(size_t limit);
   const std::string &contentType() const { return type_; }
+  const std::string &generation() const { return generation_; }       // OpenRouter's name for the last request, or empty
   bool cancelled() const { return cancel_ && cancel_(); }
   bool warmUp();                                // connect ahead of time, replacing a dead connection
   void close();
@@ -53,7 +54,7 @@ class Http {
   int status_ = 0;
   uint32_t date_ = 0;
   uint32_t timeout_ = 20000, lastUse_ = 0;
-  std::string type_;
+  std::string type_, generation_;
   char buf_[2048];
   size_t pos_ = 0, len_ = 0;
 };

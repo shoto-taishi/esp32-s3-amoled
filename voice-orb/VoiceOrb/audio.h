@@ -40,10 +40,6 @@ State state(std::string &caption, float &level);
 void setVolume(int percent);
 void tick();                                    // a short beep at the current volume
 
-// Plays a chime, and with `listen` checks through the mic that it could be heard.
-// Call after begin() and before start(). The levels are the tone in the mic, 0..32767.
-struct Heard { bool ok; int with, without; };    // amplifier on, and off
-Heard chime(bool listen);
 void rest(bool on);                             // powers the codec and the sound bus down, or up again
 void start();                                   // from here on the tasks own the sound
 

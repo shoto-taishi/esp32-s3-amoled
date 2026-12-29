@@ -38,15 +38,27 @@ class History {
   std::vector<std::pair<std::string, std::string>> turns_;
 };
 
+// What a request cost. Listening and thinking say so in the reply. The voice, and an answer that was cut
+// off, do not: then `later` names the request, for costOf().
+struct Bill {
+  double dollars = 0;
+  int context = 0;                              // tokens that the model read and wrote, 0 if not a chat
+  std::string later;
+};
+using Till = std::function<void(const Bill &)>;
+// Asks what a request cost. Returns the HTTP status: 200 with `dollars` set, 404 when it is too early to say.
+int costOf(Http &h, const Settings &s, const std::string &generation, const Cancel &c, double &dollars);
+
 // Each returns true on success. On failure `error` holds a line to show, or is
 // empty when the user cancelled.
 bool transcribe(Http &h, const Settings &s, const int16_t *pcm, size_t samples,
-                const Cancel &c, std::string &text, std::string &error);
+                const Cancel &c, std::string &text, std::string &error, const Till &till = nullptr);
 bool chat(Http &h, const Settings &s, const History &past, const Cancel &c,
-          const std::function<void(const std::string &)> &onText, std::string &error);
+          const std::function<void(const std::string &)> &onText, std::string &error, const Till &till = nullptr);
 bool say(Http &h, const Settings &s, const std::string &text, const Cancel &c,
          const std::function<bool(const int16_t *, size_t)> &onAudio, std::string &error,   // 24 kHz mono
-         bool cantonese = false);               // read Chinese text the Cantonese way
+         bool cantonese = false,                // read Chinese text the Cantonese way
+         const Till &till = nullptr);
 // Tries a model with the smallest request there is. Returns the HTTP status, 0 without an answer.
 int tryChat(Http &h, const Settings &s, const std::string &model, const Cancel &c);
 int tryVoice(Http &h, const Settings &s, const std::string &model, const std::string &voice, bool chinese, const Cancel &c);

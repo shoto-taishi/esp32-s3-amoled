@@ -78,7 +78,7 @@ bool Http::headers() {
     if (!line(l) || l.size() < 12 || l.compare(0, 5, "HTTP/")) return false;
     status_ = atoi(l.c_str() + 9);
     keep_ = l.compare(0, 8, "HTTP/1.1") == 0;
-    chunked_ = false; left_ = -1; type_.clear();
+    chunked_ = false; left_ = -1; type_.clear(); generation_.clear();
     while (line(l) && !l.empty()) {
       const size_t c = l.find(':');
       if (c == std::string::npos) continue;
@@ -89,6 +89,7 @@ bool Http::headers() {
       else if (!strcasecmp(l.c_str(), "transfer-encoding")) chunked_ = strcasestr(v.c_str(), "chunked");
       else if (!strcasecmp(l.c_str(), "date")) date_ = httpDate(v);
       else if (!strcasecmp(l.c_str(), "content-type")) type_ = v;
+      else if (!strcasecmp(l.c_str(), "x-generation-id")) generation_ = v.substr(0, 80);
       else if (!strcasecmp(l.c_str(), "connection") && strcasestr(v.c_str(), "close")) keep_ = false;
     }
     if (!l.empty()) return false;
@@ -104,6 +105,7 @@ int Http::request(const char *method, const std::string &path, const std::string
                   size_t length, const Body &body, const Cancel &cancel, uint32_t timeoutMs) {
   cancel_ = cancel;
   timeout_ = timeoutMs;
+  generation_.clear();
   struct Forget { size_t &n; ~Forget() { n = 0; } } forget{from_};
   for (int attempt = 0; attempt < 2; attempt++) {
     const bool reused = open_;

@@ -61,12 +61,12 @@ int main(int, char **v) {
   page("p6", [&](Picker &p, Settings &s) { p.openMenu(1); p.touch(true, 100, 400, 1, s); p.touch(true, 100, 100, 300, s); p.touch(false, 0, 0, 600, s); tap(p, s, 260); tap(p, s, 240); });
   page("p7", [&](Picker &p, Settings &) { p.openStory(1); });
   auto open = [&](Picker &p, Settings &s, bool speed) { p.openMenu(1); p.touch(true, 100, 400, 1, s); p.touch(true, 100, 100, 300, s); p.touch(false, 0, 0, 600, s); p.touch(true, 100, 440, 1000, s); p.touch(true, 100, 90, 1300, s); p.touch(false, 0, 0, 1600, s); tap(p, s, speed ? 400 : 320); };
-  page("u1", [&](Picker &p, Settings &) { p.facts.ready = true; p.facts.now = "v0.4.0 is ready"; p.openMenu(1); });
-  page("u2", [&](Picker &p, Settings &s) { p.facts.big = "v0.4.0 is ready"; p.facts.small = "Faster answers and a smoother orb\nTakes about a minute. Your settings and history stay."; p.facts.button = "Update now"; open(p, s, false); });
-  page("u3", [&](Picker &p, Settings &s) { p.facts.big = "Getting v0.4.0, 42%"; p.facts.small = "If this stops halfway, your version just stays as it is."; p.facts.progress = .42f; open(p, s, false); });
-  page("u4", [&](Picker &p, Settings &s) { p.facts.speed = {{"Moving, calm", "49 / 33 fps"}, {"Drawing a frame", "13.2 ms"}, {"Hands-free answer", "1.12 s (5)"}, {"Hold to talk answer", "2.31 s (3)"}, {"- hearing", "0.92 s (3)"}, {"- thinking", "0.61 s (3)"}, {"- voice", "0.55 s (6)"}, {"Live line opens", "1.31 s"}, {"Secure connection", "0.62 s"}, {"Wi-Fi after sleep", "0.94 s (2)"}, {"Wi-Fi signal", "-58 dBm"}, {"Battery, awake", "14.2% an hour"}, {"Battery, asleep", "32 min so far"}, {"Version", "v0.4.0, 96 KB free"}}; open(p, s, true); });
+  page("u1", [&](Picker &p, Settings &) { p.facts.ready = true; p.facts.now = "v0.5.0 is ready"; p.openMenu(1); });
+  page("u2", [&](Picker &p, Settings &s) { p.facts.big = "v0.5.0 is ready"; p.facts.small = "Faster answers and a smoother orb\nTakes about a minute. Your settings and history stay."; p.facts.button = "Update now"; open(p, s, false); });
+  page("u3", [&](Picker &p, Settings &s) { p.facts.big = "Getting v0.5.0, 42%"; p.facts.small = "If this stops halfway, your version just stays as it is."; p.facts.progress = .42f; open(p, s, false); });
+  page("u4", [&](Picker &p, Settings &s) { p.facts.speed = {{"Moving, calm", "49 / 33 fps"}, {"Drawing a frame", "13.2 ms"}, {"Hands-free answer", "1.12 s (5)"}, {"Hold to talk answer", "2.31 s (3)"}, {"- hearing", "0.92 s (3)"}, {"- thinking", "0.61 s (3)"}, {"- voice", "0.55 s (6)"}, {"Live line opens", "1.31 s"}, {"Secure connection", "0.62 s"}, {"Wi-Fi after sleep", "0.94 s (2)"}, {"Wi-Fi signal", "-58 dBm"}, {"Battery, awake", "14.2% an hour"}, {"Battery, asleep", "32 min so far"}, {"Version", "v0.5.0.rc-1, 96 KB free"}}; open(p, s, true); });
   auto nets = [](Picker &p) { p.facts.wifiFoot = "Only 2.4 GHz networks show up"; p.facts.networks = {{"Automatic", "The strongest one it knows", true, false}, {"Home net", "Connected, strong", false, false}, {"茶餐廳 Free WiFi", "Wrong password. Tap to fix", false, true}, {"Hotel Lobby", "Needs its password, weak", false, true}, {"Office", "Saved, not in reach", false, false}}; };
-  page("w1", [&](Picker &p, Settings &) { nets(p); p.facts.wifi = "Home net"; p.facts.now = "v0.4.0, the newest"; p.openMenu(1); });
+  page("w1", [&](Picker &p, Settings &) { nets(p); p.facts.wifi = "Home net"; p.facts.now = "v0.5.0, the newest"; p.openMenu(1); });
   page("w2", [&](Picker &p, Settings &) { nets(p); p.openNetworks(1); });
   page("w3", [&](Picker &p, Settings &s) { nets(p); p.openNetworks(1); tap(p, s, 240); });
   { talk.clear(); page("p8", [&](Picker &p, Settings &) { p.openStory(1); }); }
@@ -74,7 +74,7 @@ int main(int, char **v) {
   page("l2", [&](Picker &p, Settings &s) { s.look = "pet"; p.openMenu(1); for (int y = 90; y < 440 && p.list() != Picker::Style; y += 20) { p.openMenu(1); p.touch(true, 100, 400, 1, s); p.touch(true, 100, 100, 300, s); p.touch(false, 0, 0, 600, s); p.touch(true, 100, 440, 1000, s); p.touch(true, 100, 90, 1300, s); p.touch(false, 0, 0, 1600, s); tap(p, s, y); } });
   for (int face = 0; face < 3; face++) for (auto &s : all) {
     Screen sc; sc.begin(lut);
-    View w; w.face = (Face)face; w.time = "21:17"; w.mode = s.m; w.level = s.level; w.caption = s.cap; w.note = s.note; w.volume = s.vol; w.battery = s.bat; w.charging = s.bat == 64; w.full = s.name == std::string("full"); w.ring = w.charging || w.full;
+    View w; w.face = (Face)face; w.time = "21:17"; w.cost = "$0.012"; w.context = "1.2K ctx"; w.mode = s.m; w.level = s.level; w.caption = s.cap; w.note = s.note; w.volume = s.vol; w.battery = s.bat; w.charging = s.bat == 64; w.full = s.name == std::string("full"); w.ring = w.charging || w.full;
     if (s.m == Mode::Setup) { w.codeSize = 29; w.code.resize(841); for (int i = 0; i < 841; i++) w.code[i] = (i * 7919 >> 4) & 1; }
     for (int i = 0; i < 60; i++) sc.frame(w, .033f);
     save(sc, (std::string(face == 1 ? "eye-" : face == 2 ? "pet-" : "") + s.name).c_str());

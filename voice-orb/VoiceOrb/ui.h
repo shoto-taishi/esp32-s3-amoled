@@ -44,6 +44,7 @@ struct View {
   std::string caption;          // under the orb, or under the code during setup
   std::string note;             // small line at the bottom
   std::string time;             // in the upper left corner; empty hides it
+  std::string cost, context;    // below the time and below the battery
   int volume = -1;              // 0..100 while it is being changed
   int battery = -1;             // percent, in the upper right corner; -1 hides it
   bool charging = false;

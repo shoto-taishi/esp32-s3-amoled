@@ -38,6 +38,7 @@
 #include "speech.h"
 #include "ui.h"
 #include "update.h"
+#include "usage.h"
 #include "version.h"
 
 constexpr uint8_t BRIGHT = 210, DIM = 45;
@@ -128,9 +129,37 @@ static std::string wordsOf(uint32_t id) {
 }
 
 // Most live models do not write down what the user said, so the voice task has it done meanwhile.
-static struct { uint32_t id = 0; int16_t *pcm = nullptr; size_t samples = 0; } dictation;        // under `shared`
+static struct { uint32_t id = 0; int16_t *pcm = nullptr; size_t samples = 0; uint32_t talk = 0; } dictation;        // under `shared`
 
 static void saveTalk(bool now = false);
+
+// ---- What it costs -----------------------------------------------------------------------
+static Usage usage;                             // under `shared`
+static uint32_t thisTalk() { Hold h; return usage.talk(); }
+static Till tillOf(uint32_t talk) {             // for the requests of one conversation
+  return [talk](const Bill &b) {
+    Hold h;
+    usage.add(talk, b.dollars, b.context);
+    if (!b.later.empty()) usage.owe(talk, b.later, millis());
+  };
+}
+static void startOver() {                       // the next question begins a new conversation
+  forget = true;
+  Hold h;
+  usage.startOver();
+}
+// Asks for one price that is due. Returns false when there is nothing to ask now.
+static bool askPrice(Http &http, const Cancel &c) {
+  Usage::Owed o;
+  { Hold h; if (status.busy || !usage.due(millis(), o)) return false; }        // the next sentence must not wait for this
+  double dollars = 0;
+  const int st = costOf(http, current(), o.id, c, dollars);
+  if (!st && c()) return true;                  // something more urgent: ask again after it
+  Serial.printf("cost: %s\n", st == 200 ? std::to_string(dollars).c_str() : ("not known yet, " + std::to_string(st)).c_str());
+  Hold h;
+  if (st == 200) usage.paid(o, dollars); else usage.later(o, millis());
+  return true;
+}
 
 // The time as a server gave it, for the main loop to set the clock by.
 static std::atomic<uint32_t> serverTime{0}, serverTimeAt{0};
@@ -178,7 +207,7 @@ static bool converse(OpenRouterLink &link, Http &http, History &history) {
   if (!refused.empty() && millis() - refusedAt < 10 * 60 * 1000) return giveUp(refused);
 
   bool bare = false;
-  const uint32_t begun = millis();
+  const uint32_t begun = millis(), talkNow = thisTalk();
   for (int failures = 0; failures < 3 && !ended();) {
     side = Side::Connecting;
     const uint32_t t0 = millis();
@@ -214,6 +243,14 @@ static bool converse(OpenRouterLink &link, Http &http, History &history) {
     uint32_t samples = 0;
     LiveEvent e;
     int r = 0;
+    float counted = 0;                          // of this connection's running cost
+    auto count = [&] {
+      if (live.dollars == counted && !live.context) return;
+      Hold h;
+      usage.add(talkNow, live.dollars - counted, live.context);
+      counted = live.dollars;
+      live.context = 0;
+    };
     auto caption = [&](bool finished) {
       bool added = false;
       while (cut.next(piece, finished)) {
@@ -303,7 +340,7 @@ static bool converse(OpenRouterLink &link, Http &http, History &history) {
             {
               Hold h;
               if (dictation.pcm) { free(dictation.pcm); lost = dictation.id; }
-              dictation = {question, copy, n};
+              dictation = {question, copy, n, talkNow};
             }
             if (lost) fillIn(lost, "");
             xTaskNotifyGive(voiceTask);
@@ -356,6 +393,7 @@ static bool converse(OpenRouterLink &link, Http &http, History &history) {
           break;
         default: break;
       }
+      count();
       if (r < 0) break;
       if (millis() - heardAt > QUIET_END || millis() - begun > LONGEST) {
         Hold h;
@@ -500,6 +538,7 @@ static void brain(void *) {
     if (forget.exchange(false)) history.clear();
 
     const Cancel stale = staleAfter(t);
+    const Till till = tillOf(thisTalk());
     const bool on = online(stale);
     const Settings settings = current();
     std::string text, error;
@@ -507,7 +546,7 @@ static void brain(void *) {
     bool ok = prepare((int16_t *)pcm, start, n);
     if (!ok && handsFree == Free::Off) error = "I didn't hear anything. Hold the screen while you talk.";
     if (!on) { ok = false; error = "Not on the Wi-Fi, so I couldn't send that. Tap to choose a network."; }
-    ok = ok && transcribe(http, settings, pcm + start, n, stale, text, error);
+    ok = ok && transcribe(http, settings, pcm + start, n, stale, text, error, till);
     if (ok) noteTime(http);
     if (ok && text.empty()) { ok = false; error = handsFree == Free::Off ? "I didn't catch that." : ""; }
     const uint32_t t1 = millis();
@@ -529,7 +568,7 @@ static void brain(void *) {
           xTaskNotifyGive(voiceTask);
         }
       };
-      ok = chat(http, settings, history, stale, [&](const std::string &d) { reply += d; cut.add(d); speakReady(false); }, error);
+      ok = chat(http, settings, history, stale, [&](const std::string &d) { reply += d; cut.add(d); speakReady(false); }, error, till);
       if (ok) speakReady(true);
       if (hasHan(reply) && !isCantonese(reply) && reply.size() >= 60) cantonese = false;
       if (reply.empty()) history.dropLast(); else { history.add("assistant", reply); remember(true, plain(reply)); }
@@ -557,14 +596,14 @@ static void speaker(void *) {
       if (!lines.empty()) { l = lines.front(); lines.pop_front(); have = true; }
     }
     if (!have) {
-      uint32_t id = 0;
+      uint32_t id = 0, talkThen = 0;
       int16_t *pcm = nullptr;
       size_t n = 0, start = 0;
-      { Hold h; id = dictation.id; pcm = dictation.pcm; n = dictation.samples; dictation = {}; }
+      { Hold h; id = dictation.id; pcm = dictation.pcm; n = dictation.samples; talkThen = dictation.talk; dictation = {}; }
       if (pcm) {
         std::string text, error;
         if (id && prepare(pcm, start, n)) {
-          transcribe(http, current(), pcm + start, n, [] { Hold h; return !lines.empty(); }, text, error);
+          transcribe(http, current(), pcm + start, n, [] { Hold h; return !lines.empty(); }, text, error, tillOf(talkThen));
           noteTime(http);
           Serial.printf("history: %s\n", !text.empty() ? "written down" : error.empty() ? "no words" : error.c_str());
         }
@@ -572,8 +611,13 @@ static void speaker(void *) {
         if (id) fillIn(id, text);
         continue;
       }
+      // Nothing to say: find out what the last answers cost. A new question comes first.
+      const uint32_t now = turn;
+      if (WiFi.status() == WL_CONNECTED && !voiceDrop && askPrice(http, [now] { if (turn != now) return true; Hold h; return !lines.empty(); })) continue;
+      bool waiting;
+      { Hold h; waiting = usage.waiting(); }
       voiceBusy = false;
-      const bool called = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      const bool called = ulTaskNotifyTake(pdTRUE, waiting ? pdMS_TO_TICKS(500) : portMAX_DELAY);
       voiceBusy = true;
       if (voiceDrop.exchange(false)) http.close();
       if (called && WiFi.status() == WL_CONNECTED) http.warmUp();
@@ -586,6 +630,7 @@ static void speaker(void *) {
       continue;
     }
     const Cancel stale = staleAfter(l.turn);
+    const Till till = tillOf(thisTalk());
     const Settings settings = current();
     std::string error;
     audio::mark(l.turn, l.text);
@@ -594,7 +639,7 @@ static void speaker(void *) {
     const bool ok = say(http, settings, l.text, stale, [&](const int16_t *p, size_t n) {
       if (!first) first = millis();
       return audio::play(l.turn, p, n, stale);
-    }, error, l.cantonese);
+    }, error, l.cantonese, till);
     if (first) perf::speaking.add(first - t0);
     Serial.printf("voice: %s, first sound %lu ms, all %lu ms\n", ok ? "ok" : "stopped",
                   (unsigned long)(first ? first - t0 : 0), (unsigned long)(millis() - t0));
@@ -800,7 +845,6 @@ static void clearTalk() {
   talk.all.clear();
   talk.version++;
   Serial.printf("history: cleared %s\n", talk.diary.clear(portal::diaryFlash()) ? "ok" : "FAILED");
-  forget = true;
 }
 
 static void showTalk(ui::Menu &m) {
@@ -847,7 +891,7 @@ static void runPicker(bool touch, float x, float y) {
   Settings s = settings;                        // only this task changes them
   tm c;
   const Picker::Event e = picker.touch(touch, x, y, millis(), s);
-  if (e == Picker::Clear) clearTalk();
+  if (e == Picker::Clear) { clearTalk(); startOver(); }
   else if (e == Picker::Join) pickNetwork(picker.network());
   else if (e == Picker::Setup) {
     if (update::onTrial()) { closePicker(); flash("One moment: the new version is still being checked.", 4000); return; }
@@ -992,7 +1036,7 @@ static void handleButton() {
     stopFree(nullptr);
     listening = false;
     newTurn();
-    forget = true;
+    startOver();
     flash("New conversation", 2000);
   }
 }
@@ -1417,23 +1461,7 @@ void setup() {
   p.end();
   audio::setVolume(volume);
   setupMode = !portal::load(settings) || setupMode;
-  if (soundOk) {
-    // Until the speaker has been heard once, listen for the chime and show the result.
-    const int tries = p.begin("voiceorb", false) ? p.getInt("spk", 0) : 0;
-    const bool test = tries < 6 && !setupMode;
-    if (test || volume) {
-      const audio::Heard h = audio::chime(test);
-      if (test) {
-        char line[96];
-        snprintf(line, sizeof line, h.ok ? "Speaker test passed (%d / %d)" : "Speaker test: the mic heard no chime (%d / %d)", h.with, h.without);
-        flash(line, 15000);
-        Serial.println(line);
-        p.putInt("spk", h.ok ? 6 : tries + 1);
-      }
-    }
-    p.end();
-    audio::start();
-  }
+  if (soundOk) audio::start();
   Serial.printf("Voice Orb: %s, touch %s, sound %s, %s, free %u internal %u external\n",
                 board::revision() == board::Revision::V1_SH8601 ? "V1 (SH8601)"
                 : board::revision() == board::Revision::V2_CO5300 ? "V2 (CO5300)" : "unknown revision",
@@ -1563,6 +1591,7 @@ void loop() {
   if (picker.facts.busy) lastActive = millis();
   tm c;
   if (!setupMode && localNow(c)) { char b[8]; strftime(b, sizeof b, "%H:%M", &c); v.time = b; }
+  if (!setupMode) { Hold h; v.cost = usage.cost(); v.context = usage.context(); }
   if (picker.isOpen()) {
     std::string word;
     const int kind = picker.list();
@@ -1580,7 +1609,7 @@ void loop() {
 
 #ifdef QEMU_TEST
   static std::string said;
-  std::string says = v.caption;
+  std::string says = v.cost + ", " + v.context + ": " + v.caption;
   for (auto &r : v.menu.rows) says += " | " + r.name + ": " + r.small;
   if (says != said) { said = says; Serial.printf("[emu] %lu SCREEN %s\n", (unsigned long)now, says.c_str()); }
 #endif

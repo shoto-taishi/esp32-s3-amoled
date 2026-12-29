@@ -18,6 +18,7 @@
 #include "perf.h"
 #include "picker.h"
 #include "release.h"
+#include "usage.h"
 static int bad = 0;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); bad++; } } while (0)
 struct Tcp : Transport {
@@ -163,6 +164,7 @@ static void looks() {
   for (int i = 0; i < 6000; i++) {
     if (rand() % 60 == 0) v.face = (Face)(rand() % 3);
     if (rand() % 25 == 0) v.mode = (Mode)(rand() % 7);
+    if (rand() % 70 == 0) { v.cost = "$0.0" + std::to_string(rand() % 99); v.context = std::to_string(rand() % 999) + " ctx"; }
     if (rand() % 90 == 0) { v.charging = v.ring = rand() % 2; }
     if (rand() % 80 == 0) v.menu.page = rand() % 3 ? Menu::None : Menu::List;
     v.level = v.mode == Mode::Listening || v.mode == Mode::Speaking ? rand() % 100 / 99.f : 0;
@@ -182,6 +184,28 @@ static void looks() {
   auto drag = [&](int y0, int y1) { p.touch(true, 100, y0, t += 50, k); p.touch(true, 100, y1, t += 300, k); p.touch(false, 0, 0, t += 300, k); };
   for (int y = 100; y < 440; y += 38) { p.openMenu(t); drag(440, 90); drag(440, 90); drag(y, y); if (p.list() == Picker::Style) { seen = true; drag(240, 240); CHECK(k.look == "pet" && !p.isOpen()); break; } }
   CHECK(seen);
+}
+static void costs() {
+  Usage u; Usage::Owed o; CHECK(u.cost() == "$0.000" && u.context() == "0 ctx" && !u.waiting() && !u.due(5, o));
+  u.add(1, .0003, 640); CHECK(u.cost() == "<$0.001" && u.context() == "640 ctx"); u.add(1, .0117, 0); CHECK(u.cost() == "$0.012" && u.context() == "640 ctx");
+  u.add(1, .0874, 1240); CHECK(u.cost() == "$0.099" && u.context() == "1.2K ctx"); u.add(1, .0004, 9960); CHECK(u.cost() == "$0.10" && u.context() == "10K ctx"); u.add(1, 1.4, 1048576); CHECK(u.cost() == "$1.50" && u.context() == "1.0M ctx");
+  u.add(1, 98.4, 999400); CHECK(u.cost() == "$100" && u.context() == "999K ctx");
+  const uint32_t t = 0xFFFFFC00u;               // across the wrap of millis()
+  u.startOver(); u.owe(2, "a", t); u.owe(2, "b", t); u.owe(1, "old", t); CHECK(u.cost() == "$0.000" && u.context() == "0 ctx" && !u.due(t + 1000, o)); CHECK(u.due(t + 1500, o) && o.id == "a");
+  u.later(o, t + 1500); CHECK(u.due(t + 1500, o) && o.id == "b"); u.paid(o, .02); u.paid(o, .02); CHECK(u.cost() == "$0.020" && !u.due(t + 4000, o) && u.due(t + 4500, o) && o.id == "a");
+  Usage old = u; old.startOver(); old.paid(o, 1); old.later(o, 0); old.add(2, 1, 5); CHECK(old.cost() == "$0.000" && old.context() == "0 ctx" && !old.waiting());
+  int n = 1; for (uint32_t ms = t + 4500; u.waiting() && n < 99; ms += 500) if (u.due(ms, o)) { u.later(o, ms); n++; }
+  CHECK(n == 6 && u.cost() == "$0.020+"); for (int i = 0; i < 50; i++) u.owe(2, std::to_string(i), 0); CHECK(u.due(9999, o) && o.id == "10");
+  // The same over requests: what is told at once, and what has to be asked for.
+  Tcp t2; Http h(t2); Settings s; s.key = "sk-or-test"; Cancel no = [] { return false; }; std::string e, x; std::vector<Bill> b; const Till till = [&](const Bill &q) { b.push_back(q); };
+  std::vector<int16_t> p(3000, 5); CHECK(transcribe(h, s, p.data(), 3000, no, x, e, till) && b.size() == 1 && fabs(b[0].dollars - .00002) < 1e-9 && b[0].later.empty() && !b[0].context);
+  History past; past.add("user", "hi"); CHECK(chat(h, s, past, no, [](const std::string &) {}, e, till) && b.size() == 2 && fabs(b[1].dollars - .0004) < 1e-9 && b[1].context == 1240 && b[1].later.empty());
+  double d = -1; CHECK(say(h, s, "hello", no, [](const int16_t *, size_t) { return true; }, e, false, till) && b.size() == 3 && !b[2].dollars && b[2].later.find("gen-") == 0);
+  CHECK(costOf(h, s, b[2].later, no, d) == 404 && d == -1); usleep(500000); CHECK(costOf(h, s, b[2].later, no, d) == 200 && fabs(d - .0008) < 1e-9);
+  CHECK(costOf(h, s, "a b\r\nX: y", no, d) == 400);
+  CHECK(!say(h, s, "hello", no, [](const int16_t *, size_t) { return false; }, e, false, till) && b.size() == 4 && !b[3].later.empty());        // cut off
+  History m; m.add("user", "slow"); int words = 0; CHECK(!chat(h, s, m, [&] { return words >= 3; }, [&](const std::string &) { words++; }, e, till) && b.size() == 5 && b[4].later.find("gen-") == 0 && !b[4].context);
+  Settings w = s; w.key = "wrong"; CHECK(!say(h, w, "x", no, [](const int16_t *, size_t) { return true; }, e, false, till) && !chat(h, w, past, no, [](const std::string &) {}, e, till) && b.size() == 5);     // refused: free
 }
 static void updates() {
   const std::string good = "voice-orb-update 1\nbuild 3\npath /a/b/c.bin\nsize 3000000\nsha256 " + std::string(62, '0') + "af\nabout New things: 你好\n", sig = "sig QUJD\n";
@@ -204,6 +228,7 @@ static void updates() {
 }
 int main() {
   updates();
+  costs();
   looks();
   Tcp t; Http h(t); Settings s; s.key = "sk-or-test"; std::string e, text;
   Cancel no = [] { return false; };
@@ -319,7 +344,7 @@ int main() {
     };
     CHECK(checkKey(lh, q, e)); const int before = lt.connects;
     CHECK(v.open(q, past2, lh.handOver(), false, no) == 101 && lt.connects == before);
-    auto r1 = talk(0); CHECK(r1.first == "SEBD" && r1.second == 144000 && v.answered && v.dollars > .019f);
+    auto r1 = talk(0); CHECK(r1.first == "SEBD" && r1.second == 144000 && v.answered && v.dollars > .019f && v.context == 1500);
     auto r2 = talk(5); CHECK(r2.first == "SEBD" && r2.second < 60000); v.close();
     q.live = "elevenlabs/x"; CHECK(v.open(q, past2, false, false, no) == 101); CHECK(talk(0).first == "SEHBD"); v.close();
     q.live = "gone/live"; int st = v.open(q, past2, false, false, no); CHECK(st == 403); puts(v.whyRefused(st).c_str());

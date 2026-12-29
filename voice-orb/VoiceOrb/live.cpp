@@ -10,7 +10,7 @@ static bool starts(const std::string &s, const char *p) { return s.compare(0, st
 bool Live::hears(const Settings &s) { return starts(s.live, "elevenlabs/") || starts(s.live, "google/") || starts(s.live, "x-ai/") || starts(s.live, "meta/"); }
 
 int Live::open(const Settings &s, const History &past, bool connected, bool bare, const Cancel &c) {
-  answered = false; dollars = 0; item_.clear(); lastError_.clear();
+  answered = false; dollars = 0; context = 0; item_.clear(); lastError_.clear();
   const int st = ws_.open("/api/alpha/realtime?model=" + s.live, s.key, connected, c);
   if (st != 101) return st;
   std::string about = instructions(s);
@@ -99,6 +99,8 @@ int Live::poll(LiveEvent &e) {
     const cJSON *p = cJSON_GetObjectItem(j, "response");
     e.kind = LiveEvent::Done;
     e.text = str(p, "status");
+    const cJSON *u = cJSON_GetObjectItem(p, "usage"), *in = cJSON_GetObjectItem(u, "input_tokens"), *out = cJSON_GetObjectItem(u, "output_tokens");
+    if (cJSON_IsNumber(in) && in->valuedouble > 0) context = (int)(in->valuedouble + (cJSON_IsNumber(out) ? out->valuedouble : 0));
     if (e.text == "failed") {
       const cJSON *x = cJSON_GetObjectItem(cJSON_GetObjectItem(p, "status_details"), "error");
       lastError_ = str(x, "message");

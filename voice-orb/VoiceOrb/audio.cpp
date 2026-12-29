@@ -206,51 +206,7 @@ bool begin() {
   return startCodec();
 }
 
-// ---- Chime and speaker test ---------------------------------------------------------------
-// Plays one tone and returns how strong it is in the mic, ignoring the first 120 ms, which
-// cover the audio still queued for the codec.
-static int tone(float hz, int ms, float level) {
-  static int16_t out[BLOCK * 2], in[BLOCK * 2];
-  const int total = RATE / 1000 * ms, skip = RATE * 12 / 100;
-  float re = 0, im = 0;
-  int used = 0;
-  for (int at = 0; at < total; at += BLOCK) {
-    for (int i = 0; i < BLOCK; i++) {
-      const int t = at + i;
-      const float edge = min(1.0f, min(t, total - t) / 240.0f);     // no clicks
-      out[i * 2] = out[i * 2 + 1] = (int16_t)(sinf(2 * PI * fmodf(hz * t / RATE, 1)) * level * edge);
-    }
-    size_t n = 0;
-    i2s_channel_write(tx, out, sizeof out, &n, 200);
-    if (i2s_channel_read(rx, in, sizeof in, &n, 200) != ESP_OK || n < sizeof in || at < skip) continue;
-    for (int i = 0; i < BLOCK; i++) {
-      const float a = 2 * PI * fmodf(hz * (at + i) / RATE, 1);
-      re += in[i * 2] * cosf(a); im += in[i * 2] * sinf(a);
-    }
-    used += BLOCK;
-  }
-  return used ? (int)(2 * sqrtf(re * re + im * im) / used) : 0;
-}
-
-Heard chime(bool listen) {
-  Heard h = {false, 0, 0};
-  const float level = listen ? 16000 : min(16000.0f, 9000 * gain);
-  if (listen) {
-    tone(1000, 300, 0);                         // let the mic settle
-    h.without = tone(1000, 300, level);         // what leaks through with the amplifier off
-    tone(1000, 100, 0);
-  }
-  digitalWrite(AMP, HIGH);
-  tone(1000, 50, 0);
-  if (listen) h.with = tone(1000, 400, level);
-  tone(1319, 130, level);
-  tone(1760, 200, level);
-  tone(1000, 80, 0);                            // let the queue run out
-  digitalWrite(AMP, LOW);
-  h.ok = h.with > 300 && h.with > 4 * h.without;
-  return h;
-}
-
+// ---- The two tasks, and sleep -------------------------------------------------------------
 void start() {
   xTaskCreatePinnedToCore(micTask, "mic", 4096, nullptr, 10, nullptr, 1);
   xTaskCreatePinnedToCore(speakerTask, "speaker", 4096, nullptr, 11, nullptr, 1);

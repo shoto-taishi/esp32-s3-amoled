@@ -23,6 +23,7 @@ class Live {
   std::string whyClosed() const;
   bool answered = false;                        // at least one answer arrived
   float dollars = 0;                            // OpenRouter's running estimate, 0 if it sent none
+  int context = 0;                              // tokens in the last answer and all that came before it, 0 if unknown
 
  private:
   Ws ws_;

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cJSON.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,6 +77,36 @@ static bool lost(Http &h, std::string &error) {
   return false;
 }
 
+// ---- What it costs --------------------------------------------------------------------
+static double number(const cJSON *o, const char *name) {        // -1 if it is not there
+  const cJSON *v = cJSON_GetObjectItem(o, name);
+  return cJSON_IsNumber(v) && v->valuedouble >= 0 ? v->valuedouble : -1;
+}
+
+// After every request that was answered, also one that was cut off: it may still cost something.
+static void charge(const Till &till, Http &h, double dollars, int context = 0, const std::string &id = "") {
+  if (!till) return;
+  Bill b;
+  b.context = context;
+  if (dollars >= 0) b.dollars = dollars;
+  else b.later = !id.empty() ? id : h.generation();
+  if (b.dollars > 0 || b.context || !b.later.empty()) till(b);
+}
+
+int costOf(Http &h, const Settings &s, const std::string &generation, const Cancel &c, double &dollars) {
+  for (char x : generation) if (!isalnum((uint8_t)x) && x != '-' && x != '_') return 400;
+  const int st = h.request("GET", "/api/v1/generation?id=" + generation, s.key, 0, nullptr, c, 10000);
+  if (!st) return 0;
+  const std::string r = h.readAll(16384);
+  if (st != 200) return st;
+  cJSON *j = cJSON_Parse(r.c_str());
+  const double d = number(cJSON_GetObjectItem(j, "data"), "total_cost");
+  cJSON_Delete(j);
+  if (d < 0) return 404;
+  dollars = d;
+  return 200;
+}
+
 // ---- Speech to text -------------------------------------------------------------
 size_t base64(const uint8_t *in, size_t n, char *out) {
   static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -105,7 +136,7 @@ std::string unbase64(const std::string &s, size_t from, size_t to) {
 }
 
 static bool hearWith(Http &h, const Settings &s, const std::string &model, const int16_t *pcm, size_t samples,
-                     const Cancel &c, std::string &text, std::string &error, int &st) {
+                     const Cancel &c, std::string &text, std::string &error, int &st, double &cost) {
   const size_t bytes = samples * 2, total = 44 + bytes;
   std::string head = "{\"model\":" + quoted(model) + ",\"response_format\":\"json\",";
   // Several companies serve this open model. Ask for the fastest one first.
@@ -139,6 +170,7 @@ static bool hearWith(Http &h, const Settings &s, const std::string &model, const
   cJSON *j = cJSON_Parse(r.c_str());
   const cJSON *t = cJSON_GetObjectItem(j, "text");
   const bool ok = cJSON_IsString(t);
+  cost = number(cJSON_GetObjectItem(j, "usage"), "cost");
   if (ok) {
     text = t->valuestring;
     const size_t tag = text.find("<asr_text>");  // Qwen's raw form: "language Cantonese<asr_text>..."
@@ -182,7 +214,7 @@ static std::string notHere(int st, const std::string &model, const std::string &
 static bool final(int st, const std::string &error) { return st == 401 || st == 402 || error.empty(); }
 
 bool transcribe(Http &h, const Settings &s, const int16_t *pcm, size_t samples,
-                const Cancel &c, std::string &text, std::string &error) {
+                const Cancel &c, std::string &text, std::string &error, const Till &till) {
   static Closed closed;
   const std::string tries[] = {s.hear, "qwen/qwen3-asr-1.7b", "elevenlabs/scribe-v3", "openai/whisper-large-v3-turbo"};
   std::string first;
@@ -191,7 +223,10 @@ bool transcribe(Http &h, const Settings &s, const int16_t *pcm, size_t samples,
     if ((i && m == s.hear) || (closed.has(m, h.now()) && i < 3)) continue;
     int st = 0;
     std::string e;
-    if (hearWith(h, s, m, pcm, samples, c, text, e, st)) { error.clear(); return true; }
+    double cost = -1;
+    const bool ok = hearWith(h, s, m, pcm, samples, c, text, e, st, cost);
+    if (st == 200) charge(till, h, cost);
+    if (ok) { error.clear(); return true; }
     if (final(st, e)) { error = e; return false; }
     closed.note(st, m, h.now());
     if (first.empty()) first = e;               // what the chosen model said is the useful part
@@ -211,7 +246,7 @@ static bool canSkipThinking(const std::string &m) {
 }
 
 static bool chatWith(Http &h, const Settings &s, const std::vector<std::string> &models, const History &past, const Cancel &c,
-                     const std::function<void(const std::string &)> &onText, std::string &error, int &st) {
+                     const std::function<void(const std::string &)> &onText, std::string &error, int &st, const Till &till) {
   std::string b = "{\"models\":[";                // OpenRouter tries them in this order within one request
   for (size_t i = 0; i < models.size(); i++) b += (i ? "," : "") + quoted(models[i]);
   b += "],\"stream\":true,\"max_tokens\":2000,\"provider\":{\"sort\":\"latency\"},";
@@ -229,6 +264,12 @@ static bool chatWith(Http &h, const Settings &s, const std::vector<std::string> 
     return false;
   }
 
+  // The last event says what it cost. An answer that is cut off never gets there.
+  struct Tab {
+    const Till &till; Http &h; double cost; int context; std::string id;
+    ~Tab() { charge(till, h, cost, context, id); }
+  } tab{till, h, -1, 0, ""};
+
   // Server-sent events: one JSON object per "data:" line.
   std::string l;
   char buf[512];
@@ -243,6 +284,13 @@ static bool chatWith(Http &h, const Settings &s, const std::vector<std::string> 
         if (!strncmp(d, "[DONE]", 6)) finished = true;
         else if (cJSON *j = cJSON_Parse(d)) {
           if (cJSON_GetObjectItem(j, "error")) error = explain(200, d, "The chat model");
+          const cJSON *id = cJSON_GetObjectItem(j, "id"), *usage = cJSON_GetObjectItem(j, "usage");
+          if (tab.id.empty() && cJSON_IsString(id)) tab.id = std::string(id->valuestring).substr(0, 80);
+          if (cJSON_IsObject(usage)) {
+            tab.cost = number(usage, "cost");
+            const double in = number(usage, "prompt_tokens"), out = number(usage, "completion_tokens");
+            if (in >= 0) tab.context = (int)(in + (out > 0 ? out : 0));
+          }
           const cJSON *choice = cJSON_GetArrayItem(cJSON_GetObjectItem(j, "choices"), 0);
           const cJSON *t = cJSON_GetObjectItem(cJSON_GetObjectItem(choice, "delta"), "content");
           if (cJSON_IsString(t) && *t->valuestring) { any = true; onText(t->valuestring); }
@@ -260,11 +308,11 @@ static bool chatWith(Http &h, const Settings &s, const std::vector<std::string> 
 }
 
 bool chat(Http &h, const Settings &s, const History &past, const Cancel &c,
-          const std::function<void(const std::string &)> &onText, std::string &error) {
+          const std::function<void(const std::string &)> &onText, std::string &error, const Till &till) {
   static Closed closed;
   if (s.chat != Settings().chat) {
     int st = 0;
-    if (chatWith(h, s, {s.chat}, past, c, onText, error, st)) return true;
+    if (chatWith(h, s, {s.chat}, past, c, onText, error, st, till)) return true;
     error = notHere(st, s.chat, error);
     return false;
   }
@@ -276,7 +324,7 @@ bool chat(Http &h, const Settings &s, const History &past, const Cancel &c,
   if (closed.has(s.chat, h.now())) models.erase(models.begin());
   for (int st; !models.empty(); models.erase(models.begin())) {     // in case the whole list is turned away for one of them
     std::string e;
-    if (chatWith(h, s, models, past, c, sink, e, st)) { error.clear(); return true; }
+    if (chatWith(h, s, models, past, c, sink, e, st, till)) { error.clear(); return true; }
     if (heard || !st || final(st, e)) { error = e; return false; }
     if (models[0] == s.chat) closed.note(st, s.chat, h.now());
     if (first.empty()) first = e;
@@ -349,7 +397,7 @@ static bool sayWith(Http &h, const Settings &s, const std::string &model, const 
 }
 
 bool say(Http &h, const Settings &s, const std::string &text, const Cancel &c,
-         const std::function<bool(const int16_t *, size_t)> &onAudio, std::string &error, bool cantonese) {
+         const std::function<bool(const int16_t *, size_t)> &onAudio, std::string &error, bool cantonese, const Till &till) {
   static Closed closed;
   struct Voice { std::string model, voice; };
   std::vector<Voice> tries;
@@ -358,7 +406,9 @@ bool say(Http &h, const Settings &s, const std::string &text, const Cancel &c,
   if (own ? s.zhSpeak != def.zhSpeak || s.zhVoice != def.zhVoice : s.speak != def.speak || s.voice != def.voice) {
     const Voice v = own ? Voice{s.zhSpeak, s.zhVoice} : Voice{s.speak, s.voice};
     int st = 0;
-    if (sayWith(h, s, v.model, v.voice, cantonese, text, c, onAudio, error, st)) return true;
+    const bool ok = sayWith(h, s, v.model, v.voice, cantonese, text, c, onAudio, error, st);
+    if (st == 200) charge(till, h, -1);
+    if (ok) return true;
     error = notHere(st, v.model, error);
     return false;
   }
@@ -379,7 +429,9 @@ bool say(Http &h, const Settings &s, const std::string &text, const Cancel &c,
     if ((i && v.model == tries[0].model) || (closed.has(v.model, h.now()) && i + 1 < tries.size())) continue;
     int st = 0;
     std::string e;
-    if (sayWith(h, s, v.model, v.voice, cantonese, text, c, sink, e, st)) { error.clear(); return true; }
+    const bool ok = sayWith(h, s, v.model, v.voice, cantonese, text, c, sink, e, st);
+    if (st == 200) charge(till, h, -1);
+    if (ok) { error.clear(); return true; }
     if (heard || final(st, e)) { error = e; return false; }
     closed.note(st, v.model, h.now());
     if (first.empty()) first = e;
