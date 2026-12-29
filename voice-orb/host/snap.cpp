@@ -28,6 +28,9 @@ int main(int, char **v) {
     {"mixed", Mode::Thinking, 0, "你部 iPhone 15 Pro 有冇電㗎？𨋢壞咗，行樓梯啦，㩒掣都冇用，嗰度 café 開到 11:30。", "", -1, -1},
     {"volume", Mode::Speaking, .1f, "That is louder.", "", 100, 100},
     {"trouble", Mode::Trouble, 0, "OpenRouter did not accept the key. Hold BOOT to change it.", "", -1, -1},
+    {"net1", Mode::Trouble, 0, "Wrong password for \"Home net\".", "Tap to choose a network", -1, 71},
+    {"net2", Mode::Trouble, 0, "None of your 3 Wi-Fi networks is in reach.", "Tap to choose a network", -1, 71},
+    {"net3", Mode::Trouble, 0, "Joined \"Hotel Lobby\", but it has no internet. It may want you to log in.", "Swipe left to choose another", -1, 71},
     {"setup", Mode::Setup, 0, "Scan with your phone camera", "Wi-Fi: VoiceOrb-4F2A\nPassword: 48213377", -1, -1}};
   auto save = [&](Screen &sc, const char *name) {
     for (int y = 0; y < H; y += 16) sc.strip(y, 16, px + y * W);
@@ -39,7 +42,7 @@ int main(int, char **v) {
   auto page = [&](const char *name, std::function<void(Picker &, Settings &)> go, const char *foot = "") {
     Screen sc; sc.begin(lut);
     Picker p; Settings set; View w;
-    for (int k = 0; k < Picker::MODELS; k++) for (size_t i = 1; i < Picker::options(k).size(); i++) p.mark(k, i, i != 3);
+    for (int k = 0; k < Picker::MODELS; k++) for (size_t i = 1; i < Picker::options(k).size(); i++) if (!Picker::options(k)[i].sure) p.mark(k, i, i != 3);
     go(p, set);
     for (int i = 0; i < 3; i++) {
       p.glide(.03f, sc.storyHeight(), set);
@@ -51,12 +54,21 @@ int main(int, char **v) {
   };
   auto tap = [](Picker &p, Settings &s, int y, int x = 150) { static uint32_t t = 1; p.touch(true, x, y, t += 50, s); p.touch(false, 0, 0, t += 50, s); };
   page("p1", [&](Picker &p, Settings &) { p.openMenu(1); });
-  page("p2", [&](Picker &p, Settings &s) { s.chat = "mistralai/mistral-large-2512"; p.openMenu(1); tap(p, s, 190); }, "Checking what works here...");
-  page("p3", [&](Picker &p, Settings &s) { s.chat = "deepseek/deepseek-v4.1-flash-1214"; p.openMenu(1); tap(p, s, 190); });
-  page("p4", [&](Picker &p, Settings &s) { p.openMenu(1); tap(p, s, 400); });
+  page("p2", [&](Picker &p, Settings &s) { s.chat = "mistralai/mistral-large-2512"; p.openMenu(1); tap(p, s, 258); }, "Checking what works here...");
+  page("p3", [&](Picker &p, Settings &s) { s.chat = "deepseek/deepseek-v4.1-flash-1214"; p.openMenu(1); tap(p, s, 258); });
+  page("p4", [&](Picker &p, Settings &s) { p.openMenu(1); p.touch(true, 100, 400, 1, s); p.touch(true, 100, 100, 300, s); p.touch(false, 0, 0, 600, s); tap(p, s, 200); });
   page("p5", [&](Picker &p, Settings &) { p.openDial(21, 17); });
-  page("p6", [&](Picker &p, Settings &s) { p.openMenu(1); p.touch(true, 100, 400, 1, s); p.touch(true, 100, 100, 300, s); p.touch(false, 0, 0, 600, s); tap(p, s, 420); tap(p, s, 240); });
+  page("p6", [&](Picker &p, Settings &s) { p.openMenu(1); p.touch(true, 100, 400, 1, s); p.touch(true, 100, 100, 300, s); p.touch(false, 0, 0, 600, s); tap(p, s, 260); tap(p, s, 240); });
   page("p7", [&](Picker &p, Settings &) { p.openStory(1); });
+  auto open = [&](Picker &p, Settings &s, bool speed) { p.openMenu(1); p.touch(true, 100, 400, 1, s); p.touch(true, 100, 100, 300, s); p.touch(false, 0, 0, 600, s); p.touch(true, 100, 440, 1000, s); p.touch(true, 100, 90, 1300, s); p.touch(false, 0, 0, 1600, s); tap(p, s, speed ? 400 : 320); };
+  page("u1", [&](Picker &p, Settings &) { p.facts.ready = true; p.facts.now = "Version 3 is ready"; p.openMenu(1); });
+  page("u2", [&](Picker &p, Settings &s) { p.facts.big = "Version 3 is ready"; p.facts.small = "Faster answers and a smoother orb\nTakes about a minute. Your settings and history stay."; p.facts.button = "Update now"; open(p, s, false); });
+  page("u3", [&](Picker &p, Settings &s) { p.facts.big = "Getting version 3, 42%"; p.facts.small = "If this stops halfway, your version just stays as it is."; p.facts.progress = .42f; open(p, s, false); });
+  page("u4", [&](Picker &p, Settings &s) { p.facts.speed = {{"Moving, calm", "49 / 33 fps"}, {"Drawing a frame", "13.2 ms"}, {"Hands-free answer", "1.12 s (5)"}, {"Hold to talk answer", "2.31 s (3)"}, {"- hearing", "0.92 s (3)"}, {"- thinking", "0.61 s (3)"}, {"- voice", "0.55 s (6)"}, {"Live line opens", "1.31 s"}, {"Secure connection", "0.62 s"}, {"Wi-Fi after sleep", "0.94 s (2)"}, {"Wi-Fi signal", "-58 dBm"}, {"Battery, awake", "14.2% an hour"}, {"Battery, asleep", "32 min so far"}, {"Version, memory", "v2, 96 KB free"}}; open(p, s, true); });
+  auto nets = [](Picker &p) { p.facts.wifiFoot = "Only 2.4 GHz networks show up"; p.facts.networks = {{"Automatic", "The strongest one it knows", true, false}, {"Home net", "Connected, strong", false, false}, {"茶餐廳 Free WiFi", "Wrong password. Tap to fix", false, true}, {"Hotel Lobby", "Needs its password, weak", false, true}, {"Office", "Saved, not in reach", false, false}}; };
+  page("w1", [&](Picker &p, Settings &) { nets(p); p.facts.wifi = "Home net"; p.facts.now = "Version 2, the newest"; p.openMenu(1); });
+  page("w2", [&](Picker &p, Settings &) { nets(p); p.openNetworks(1); });
+  page("w3", [&](Picker &p, Settings &s) { nets(p); p.openNetworks(1); tap(p, s, 240); });
   { talk.clear(); page("p8", [&](Picker &p, Settings &) { p.openStory(1); }); }
   for (auto &s : all) {
     Screen sc; sc.begin(lut);

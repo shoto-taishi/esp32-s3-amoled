@@ -14,7 +14,7 @@ question, let go. The words of the answer show on screen.
 | Hold the screen | Asks one question, for up to 30 seconds. Let go to send. Ends a hands-free chat |
 | Hold while it talks | Interrupts it with a new question |
 | Swipe up or down | Volume |
-| Swipe left | Settings: models, voices, clock, history |
+| Swipe left | Settings: Wi-Fi, models, voices, clock, history, updates, speed |
 | Swipe right | History: what you said and what it answered |
 | Press PWR briefly | Screen off. Press again for on. The answer to a held question keeps talking, a hands-free chat ends, and touch does nothing while it is off. Then the board sleeps |
 | Press BOOT | Starts a new conversation |
@@ -52,6 +52,30 @@ back. Changes are saved at once.
   set by hand stays until you pick a zone again. The clock chip keeps it running while the
   board is off.
 - **History.** On, off, or "Clear now", which takes a second tap.
+- **Updates.** Shows the version, and gets the next one over Wi-Fi: see below.
+- **Speed.** What the orb measured about itself since it started: see "Speed".
+
+## Updates over Wi-Fi
+
+Once a day, and when you open Updates, the orb looks in this repository on GitHub for a newer
+version. If there is one, the orb says "Update ready". Nothing is installed until you tap "Update
+now". That needs 30% battery or a cable, and takes about a minute. Your Wi-Fi, key, models and
+history stay.
+
+- **Only genuine versions.** Each version is signed, and the orb refuses a file whose signature or
+  checksum is wrong. GitHub is not sent your key.
+- **A power cut or lost Wi-Fi does no harm.** The new version goes to a second slot while the old
+  one keeps running. A dropped download goes on where it stopped.
+- **It goes back by itself.** A new version is on trial until the screen has run, the touch chip
+  has answered and it has reached GitHub. If it crashes, hangs, loses power or does not manage that
+  within 4 minutes, the orb starts the old version again and says so.
+
+## Speed
+
+Settings, Speed, at the bottom of the list. "(5)" is how many times something was measured; the
+number shown is the middle one of the last nine. Answers count from the end of your words, or from
+letting go of the screen, to the first sound. The battery rates count from when the cable was last
+pulled out, and need a drop of 2% before they show. All of it starts again at a restart.
 
 ## History
 
@@ -63,7 +87,17 @@ text model as well, which costs a little extra. With History off it does not.
 ## Wi-Fi
 
 It knows up to 8 networks and joins whichever is in reach, the strongest first. It looks
-again when one drops, and after sleeping. Add or remove them on the setup page.
+again when one drops, and after sleeping.
+
+To choose one yourself, swipe left and tap Wi-Fi. The list shows the networks in reach, how strong
+they are, and what went wrong with any that failed. Tap one to join it now and to try it first from
+then on; the others you saved still step in when it is out of reach. "Automatic" goes back to the
+strongest. A new network needs its password once: the orb then opens its setup page, with the name
+filled in, for you to type it on your phone. You can also add and remove networks there.
+
+When it can't connect, the screen says why: a wrong password, no known network in reach, a router
+that gave no address, or a network without internet. Tap the screen to open the list. The orb can't
+open the log-in page that some hotels and cafes use.
 
 ## Battery
 
@@ -101,8 +135,13 @@ This replaces what is on the board, such as the liquid clock.
 If no port appears, hold BOOT while you plug in the cable. Command line instead:
 `esptool --chip esp32s3 write-flash 0x0 VoiceOrb-merged.bin`
 
-To update later, write `VoiceOrb-update.bin` at `0x10000` instead:
-`esptool --chip esp32s3 write-flash 0x10000 VoiceOrb-update.bin`
+**From an older Voice Orb** (one without "Updates" in its settings), once, with a cable:
+
+`esptool --chip esp32s3 write-flash 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 VoiceOrb-update.bin`
+
+After that, updates come over Wi-Fi. The same command also repairs an orb that no longer starts.
+Always write all three files: after a wireless update the orb may be running from its second slot,
+and `boot_app0.bin` points it back to the first.
 
 Your Wi-Fi, key and models stay through restarts and updates. The board keeps a
 second copy that even flashing the full file leaves alone. Only erasing the whole
@@ -158,12 +197,25 @@ not the default because OpenAI switches it off on 6 January 2027.
 
 Open `VoiceOrb/VoiceOrb.ino` with the esp32 core 3.3.x. No libraries to install.
 Board ESP32S3 Dev Module, Flash Size 16MB, Partition Scheme 16M Flash (3MB
-APP/9.9MB FATFS), PSRAM OPI PSRAM, USB CDC On Boot Enabled.
+APP/9.9MB FATFS), PSRAM OPI PSRAM, USB CDC On Boot Enabled. The IDE takes the real layout, two
+slots of 6 MB, from `partitions.csv` next to the sketch.
+
+## Publish a wireless update
+
+1. Raise `ORB_BUILD` in `VoiceOrb/version.h` and build.
+2. `host/release.py sign KEY.pem app.bin TAG "What is new"` writes `VoiceOrb-update.bin` and the
+   signed `VoiceOrb-update.txt`.
+3. Commit both, push the tag `TAG`, then push `main`. Orbs read the `.txt` on `main`, which points
+   to the `.bin` at the tag. GitHub may take 5 minutes to show it.
+
+The signing key is not in this repository, and must never be. To run your own updates, make your
+own key with `host/release.py new-key`, change the address in `update.cpp`, and flash once by cable.
 
 ## Files
 
 - `VoiceOrb/` the firmware. `http`, `ws`, `live`, `openrouter`, `speech`, `picker`, `diary` and `ui` are plain C++
 - `host/test.cpp` tests those against `host/mock.js`, a stand-in for OpenRouter
+- `host/release.py` signs a version for wireless updates; `update`, `release.h` and `perf.h` are the orb's side
 - `host/build.sh` builds without the IDE, and `QEMU=1` builds for the emulator
 - The fonts are Inter and Noto Sans CJK HK, both under the SIL Open Font License
   1.1. `host/makefont.py` and `host/makehan.py` render them. The audio chip and

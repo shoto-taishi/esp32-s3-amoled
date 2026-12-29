@@ -4,17 +4,21 @@
 //   Tap while it talks   stop the answer
 //   Hold the screen   ask one question, let go to send
 //   Swipe up / down   volume
-//   Swipe left        settings: models, voices, clock, history
+//   Swipe left        settings: models, voices, clock, history, updates, speed
 //   Swipe right       what was said
 //   PWR               screen off or on; touch does nothing while it is off
 //   BOOT              start a new conversation
 //   Hold BOOT 2 s     setup page (Wi-Fi, OpenRouter key, models)
 //
 // Arduino IDE: board "ESP32S3 Dev Module", Flash 16MB, Partition "16M Flash
-// (3MB APP/9.9MB FATFS)", PSRAM "OPI PSRAM", USB CDC On Boot "Enabled".
+// (3MB APP/9.9MB FATFS)" (partitions.csv here replaces it), PSRAM "OPI PSRAM", USB CDC On Boot "Enabled".
 
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_netif.h>
+#include <esp_wifi.h>
+#include <esp_netif_net_stack.h>
+#include <lwip/dhcp.h>
 #include <atomic>
 #include <deque>
 #include <sys/time.h>
@@ -28,10 +32,13 @@
 #include "live.h"
 #include "net.h"
 #include "openrouter.h"
+#include "perf.h"
 #include "picker.h"
 #include "portal.h"
 #include "speech.h"
 #include "ui.h"
+#include "update.h"
+#include "version.h"
 
 constexpr uint8_t BRIGHT = 210, DIM = 45;
 constexpr uint32_t DIM_AFTER = 45 * 1000, OFF_ON_BATTERY = 3 * 60 * 1000, OFF_ON_USB = 10 * 60 * 1000;
@@ -56,6 +63,10 @@ struct Line { uint32_t turn; std::string text; bool cantonese; };       // empty
 static std::deque<Line> lines;
 static struct { uint32_t turn = 0; std::string heard, trouble; bool busy = false; } status;
 static std::atomic<bool> forget{false}, checkWanted{false};
+enum : int { NoUpdate, LookForUpdate, InstallUpdate };
+static std::atomic<int> updateWanted{NoUpdate};
+static std::atomic<bool> updatesWork{false};    // this version could read the list of updates
+static std::atomic<bool> borrowed{false}, badAddress{false};        // the Wi-Fi address was kept from before a sleep
 static TaskHandle_t brainTask, voiceTask;
 static std::atomic<bool> brainBusy{false}, voiceBusy{false};        // the board does not sleep meanwhile
 static std::atomic<bool> brainDrop{false}, voiceDrop{false};        // the Wi-Fi was off: their connections are gone
@@ -118,6 +129,8 @@ static std::string wordsOf(uint32_t id) {
 
 // Most live models do not write down what the user said, so the voice task has it done meanwhile.
 static struct { uint32_t id = 0; int16_t *pcm = nullptr; size_t samples = 0; } dictation;        // under `shared`
+
+static void saveTalk(bool now = false);
 
 // The time as a server gave it, for the main loop to set the clock by.
 static std::atomic<uint32_t> serverTime{0}, serverTimeAt{0};
@@ -183,7 +196,8 @@ static bool converse(OpenRouterLink &link, Http &http, History &history) {
       if (++failures > 1) return giveUp(why);
       continue;
     }
-    Serial.printf("live: open in %lu ms\n", (unsigned long)(millis() - t0));
+    perf::liveMs = millis() - t0;
+    Serial.printf("live: open in %lu ms\n", (unsigned long)perf::liveMs);
     link.patience(15);
     side = Side::Waiting;
     heardAt = millis();
@@ -241,7 +255,7 @@ static bool converse(OpenRouterLink &link, Http &http, History &history) {
       if (open != micOpen) { micOpen = open; have = 0; audio::stream(open); if (open && !taking) side = Side::Waiting; }
       bool sent = true;
       if (micOpen) {
-        for (int i = 0; i < 2 && sent; i++) {   // after connecting there may be some to catch up on
+        for (int i = 0; i < 8 && sent; i++) {   // after connecting there may be some to catch up on
           have += audio::streamed(block + have, 960 - have);
           if (have < 960) break;
           sent = live.sound(block, 960);
@@ -276,6 +290,7 @@ static bool converse(OpenRouterLink &link, Http &http, History &history) {
           break;
         case LiveEvent::SpeechEnd:
           heardAt = stoppedAt = millis();
+          perf::asked(audio::lastVoice(), true);
           if (side == Side::Talking) side = Side::Thinking;
           if (dictate && earAt > earFrom + 3200) {
             if (earAt - earFrom > EAR) earFrom = earAt - EAR;
@@ -408,6 +423,23 @@ static void tryList(OpenRouterLink &link, Http &http, int kind) {
   if (!gone()) tested.word = word;
 }
 
+// Why each network could not be joined, from the Wi-Fi driver's own words. Under `shared`.
+static std::vector<std::pair<std::string, WifiFail>> fails;
+static std::atomic<uint32_t> joinedAt{0};       // the password was accepted, an address is still to come
+static std::atomic<bool> noInternet{false};     // joined, but nothing answers
+static void wifiSays(const std::string &ssid, WifiFail f) {     // None: it worked
+  Hold h;
+  for (size_t i = 0; i < fails.size(); i++) if (fails[i].first == ssid) { fails.erase(fails.begin() + i); break; }
+  if (f != WifiFail::None) fails.push_back({ssid, f});
+}
+static WifiFail failOf(const std::string &ssid) { Hold h; for (auto &f : fails) if (f.first == ssid) return f.second; return WifiFail::None; }
+static void wifiLost(const std::string &ssid, int reason) {
+  joinedAt = 0;
+  if (reason == 8 || ssid.empty()) return;      // we left it ourselves
+  Serial.printf("wifi: %s, reason %d\n", ssid.c_str(), reason);
+  wifiSays(ssid, wifiFail(reason));
+}
+
 // ---- Listens to the question and thinks of the answer ------------------------------------
 static void brain(void *) {
   static OpenRouterLink link;
@@ -419,6 +451,13 @@ static void brain(void *) {
     brainBusy = true;
     if (brainDrop.exchange(false)) http.close();
     link.patience(100);
+    if (const int what = updateWanted.exchange(NoUpdate)) {
+      http.close();                             // one connection at a time here
+      if (what == LookForUpdate) { if (update::check()) updatesWork = true; }
+      else update::install([] { saveTalk(true); });
+      xTaskNotifyGive(brainTask);               // something else may have been asked meanwhile
+      continue;
+    }
     if (const int kind = listWanted; kind >= 0) {
       if (WiFi.status() == WL_CONNECTED) tryList(link, http, kind);
       else { Hold h; tested.word = "Not on the Wi-Fi yet"; }
@@ -441,7 +480,11 @@ static void brain(void *) {
     if (WiFi.status() == WL_CONNECTED) {
       if (checkWanted.exchange(false)) {
         std::string e;
-        if (!checkKey(http, current(), e)) trouble(turn, e);
+        if (!checkKey(http, current(), e)) {
+          if (borrowed && !http.date()) badAddress = true;              // no answer at all: ask for a new address first
+          else if (e.compare(0, 9, "No answer") == 0) noInternet = true;
+          else trouble(turn, e);
+        } else noInternet = false;
         noteTime(http);
       } else http.warmUp();                     // pressed: connect while the user talks
     }
@@ -457,12 +500,13 @@ static void brain(void *) {
     if (forget.exchange(false)) history.clear();
 
     const Cancel stale = staleAfter(t);
-    online(stale);
+    const bool on = online(stale);
     const Settings settings = current();
     std::string text, error;
     const uint32_t t0 = millis();
     bool ok = prepare((int16_t *)pcm, start, n);
     if (!ok && handsFree == Free::Off) error = "I didn't hear anything. Hold the screen while you talk.";
+    if (!on) { ok = false; error = "Not on the Wi-Fi, so I couldn't send that. Tap to choose a network."; }
     ok = ok && transcribe(http, settings, pcm + start, n, stale, text, error);
     if (ok) noteTime(http);
     if (ok && text.empty()) { ok = false; error = handsFree == Free::Off ? "I didn't catch that." : ""; }
@@ -489,6 +533,8 @@ static void brain(void *) {
       if (ok) speakReady(true);
       if (hasHan(reply) && !isCantonese(reply) && reply.size() >= 60) cantonese = false;
       if (reply.empty()) history.dropLast(); else { history.add("assistant", reply); remember(true, plain(reply)); }
+      perf::hearing.add(t1 - t0);
+      if (first) perf::thinking.add(first - t1);
       Serial.printf("heard in %lu ms, first words %lu ms later, reply %lu ms\n", (unsigned long)(t1 - t0),
                     (unsigned long)(first ? first - t1 : 0), (unsigned long)(millis() - t1));
     }
@@ -549,6 +595,7 @@ static void speaker(void *) {
       if (!first) first = millis();
       return audio::play(l.turn, p, n, stale);
     }, error, l.cantonese);
+    if (first) perf::speaking.add(first - t0);
     Serial.printf("voice: %s, first sound %lu ms, all %lu ms\n", ok ? "ok" : "stopped",
                   (unsigned long)(first ? first - t0 : 0), (unsigned long)(millis() - t0));
     if (!ok) trouble(l.turn, error);
@@ -576,6 +623,7 @@ static void startListening() {
 
 static void sendQuestion() {
   listening = false;
+  if (handsFree == Free::Off) perf::asked(millis(), false); else perf::asked(audio::lastVoice(), true);
   size_t n;
   const int16_t *p = audio::stopRecording(n);
   {
@@ -601,9 +649,10 @@ static void stopFree(const char *text) {
   newTurn();
 }
 
+static Picker picker;
 static uint32_t freeAt = 0;
 static void startFree() {
-  if (WiFi.status() != WL_CONNECTED && !rejoining()) { flash("Not on the Wi-Fi yet", 2500); return; }
+  if (WiFi.status() != WL_CONNECTED && !rejoining()) { picker.openNetworks(millis()); return; }
   newTurn();
   noticeUntil = millis();
   { Hold h; freeText = {}; }
@@ -646,6 +695,59 @@ static void runSteps() {
   listening = true;
 }
 
+// ---- Drawing on both cores ------------------------------------------------------------------
+// The loop hands every second strip to a helper on the other core. That core may be busy with the
+// network: a strip that the helper has not begun by then, the loop draws itself.
+struct Strip { int y, x0, x1; uint16_t *to; };
+static struct { Strip strip; std::atomic<int> state{0}; TaskHandle_t helper = nullptr, loop = nullptr; } share;
+enum { Free_, Offered, Taken, Drawn };
+static void draw(const Strip &s) { screen.strip(s.y, board::STRIP_ROWS, s.to, s.x0, s.x1); }
+static void helper(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    int was = Offered;
+    if (!share.state.compare_exchange_strong(was, Taken)) continue;
+    draw(share.strip);
+    share.state = Drawn;
+    xTaskNotifyGive(share.loop);
+  }
+}
+static void drawScreen() {
+  static_assert(board::STRIP_ROWS == ui::Screen::ROWS, "strips");
+  Strip todo[ui::H / board::STRIP_ROWS];
+  int n = 0;
+  for (int s = 0; s * board::STRIP_ROWS < ui::H; s++) {         // only what changed
+    Strip &t = todo[n];
+    t.y = s * board::STRIP_ROWS;
+    if (screen.damage(s, t.x0, t.x1)) n++;
+  }
+  if (!share.helper) {
+    share.loop = xTaskGetCurrentTaskHandle();
+    xTaskCreatePinnedToCore(helper, "draw", 4096, nullptr, 2, &share.helper, 0);
+  }
+  for (int i = 0; i < n; i += 2) {
+    const bool two = i + 1 < n && share.helper;
+    if (two) {
+      todo[i + 1].to = board::stripBuffer(1);
+      share.strip = todo[i + 1];
+      share.state = Offered;
+      xTaskNotifyGive(share.helper);
+    }
+    todo[i].to = board::stripBuffer();
+    draw(todo[i]);
+    if (two) {
+      int was = Offered;
+      if (share.state.compare_exchange_strong(was, Taken)) draw(todo[i + 1]);
+      else while (share.state != Drawn) ulTaskNotifyTake(pdTRUE, 2);
+      share.state = Free_;
+    }
+    for (int k = i; k < i + 2 && k < n; k++) {
+      if (k > i && !two) { todo[k].to = board::stripBuffer(); draw(todo[k]); }
+      board::sendStrip(todo[k].y, todo[k].to, todo[k].x0, todo[k].x1);
+    }
+  }
+}
+
 // ---- Clock ---------------------------------------------------------------------------------
 // The system clock runs in UTC, except when the user set it by hand: then it holds that very time.
 static bool byHand() { return settings.clock == "hand"; }
@@ -670,7 +772,7 @@ static void runClock() {
 
 // ---- History -------------------------------------------------------------------------------
 // Writing to flash stops both cores for a moment, so it waits until nothing sounds or records.
-static void saveTalk(bool now = false) {
+static void saveTalk(bool now) {
   static const Diary::Flash flash = portal::diaryFlash();
   static uint32_t quietAt = 0;
   if (!now) {
@@ -732,7 +834,6 @@ static void showTalk(ui::Menu &m) {
 }
 
 // ---- Settings and history pages --------------------------------------------------------------
-static Picker picker;
 static void openPicker(bool story) {
   stopFree(nullptr);
   newTurn();
@@ -741,11 +842,27 @@ static void openPicker(bool story) {
 }
 static void closePicker() { picker.close(); listWanted = -1; }
 
+static void pickNetwork(const std::string &name);
 static void runPicker(bool touch, float x, float y) {
   Settings s = settings;                        // only this task changes them
   tm c;
   const Picker::Event e = picker.touch(touch, x, y, millis(), s);
   if (e == Picker::Clear) clearTalk();
+  else if (e == Picker::Join) pickNetwork(picker.network());
+  else if (e == Picker::Setup) {
+    if (update::onTrial()) { closePicker(); flash("One moment: the new version is still being checked.", 4000); return; }
+    Preferences p;
+    p.begin("voiceorb", false);
+    p.putString("wanted", picker.network().c_str());
+    p.putBool("setup", true);
+    p.end();
+    saveTalk(true);
+    ESP.restart();
+  }
+  else if (e == Picker::Look || e == Picker::Install) {
+    updateWanted = e == Picker::Install ? InstallUpdate : LookForUpdate;
+    xTaskNotifyGive(brainTask);
+  }
   else if (e != Picker::Nothing) {
     const bool was = byHand(), zone = s.clock != settings.clock;
     const time_t t = time(nullptr);
@@ -768,7 +885,7 @@ static void runPicker(bool touch, float x, float y) {
     const bool known = localNow(c);
     picker.openDial(known ? c.tm_hour : 12, known ? c.tm_min : 0);
   }
-  if (millis() - picker.lastTouch() > (picker.page() == Picker::Story ? 180000 : 40000)) picker.close();
+  if (millis() - picker.lastTouch() > (picker.page() == Picker::Story || picker.page() == Picker::Speed ? 180000 : 40000) && !picker.facts.busy) picker.close();
   const int kind = picker.list() < Picker::MODELS ? picker.list() : -1;
   if (kind != listWanted) {
     { Hold h; tested.word.clear(); }
@@ -903,8 +1020,37 @@ static std::vector<Net> known, order;
 static std::string joining;
 static uint8_t lastPoint[6];
 static int lastChannel = 0;
+
+// Asking the router for an address takes a second or more. After a sleep the last one is still ours
+// for a good while, so use it again until half of its time is over, as the router would expect.
+static struct { IPAddress ip, gate, mask, dns; uint32_t at = 0, seconds = 0; } lease;
+static bool leaseGood() { return lease.at && (millis() - lease.at) / 1000 < lease.seconds / 2; }
+static void askForAddress() {
+  if (!borrowed) return;
+  borrowed = false;
+  WiFi.config(IPAddress(), IPAddress(), IPAddress());
+}
+static void noteLease() {
+  if (borrowed) return;
+  lease.at = 0;
+  esp_netif_t *e = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+  struct netif *n = e ? (struct netif *)esp_netif_get_netif_impl(e) : nullptr;
+  const struct dhcp *d = n ? netif_dhcp_data(n) : nullptr;
+#ifdef NAP_TEST                                 // the emulator has no router: pretend one gave 100 s
+  lease.seconds = 100;
+#else
+  if (!d || !d->offered_t0_lease) return;
+  lease.seconds = d->offered_t0_lease < 86400 ? d->offered_t0_lease : 86400;
+#endif
+  lease.ip = WiFi.localIP(); lease.gate = WiFi.gatewayIP(); lease.mask = WiFi.subnetMask(); lease.dns = WiFi.dnsIP();
+  lease.at = millis() | 1;
+  Serial.printf("wifi: address for %lu s\n", (unsigned long)lease.seconds);
+}
+
 static void join(const Net &n) {
+  askForAddress();
   joining = n.ssid;
+  joinedAt = 0;
   Serial.printf("wifi: trying %s\n", n.ssid.c_str());
   WiFi.begin(n.ssid.c_str(), n.pass.empty() ? nullptr : n.pass.c_str());
 }
@@ -923,6 +1069,7 @@ static void radioOn() {
   quickJoin = false;
   for (auto &n : known) if (n.ssid == joining && lastChannel) {         // the same access point as before: no search
     quickJoin = true;
+    if (leaseGood()) borrowed = WiFi.config(lease.ip, lease.gate, lease.mask, lease.dns); else askForAddress();
     WiFi.begin(n.ssid.c_str(), n.pass.empty() ? nullptr : n.pass.c_str(), lastChannel, lastPoint);
   }
   if (!quickJoin) join(known[0]);
@@ -933,6 +1080,7 @@ static void wakeUp() {
   resting = false;
   radioOn();
   board::panelWake();
+  screen.redraw();
   audio::rest(false);
   Serial.printf("sleep: awake after %lu s, in %lu ms\n", (unsigned long)((t0 - restingAt) / 1000), (unsigned long)(millis() - t0));
 }
@@ -979,37 +1127,135 @@ static void sleepOn(bool battery) {             // called over and over while th
   if (board::bootPressed()) delay(10); else board::nap(250, !dark);
 }
 
+struct Seen { std::string name; int signal; bool open; };
+static std::vector<Seen> seen;                  // the networks in reach, as of the last look
+static bool scanning = false;
+static uint32_t scanAt = 0, pickedAt = 0;
+static void startScan() { WiFi.scanDelete(); WiFi.scanNetworks(true); scanning = true; scanAt = millis(); }
+static void listKnown() {
+  known = unpackNets(settings.nets);
+  known.insert(known.begin(), Net{settings.ssid, settings.pass});
+}
+
+// Tapped in the list. It is tried at once, and first from then on. The other known ones still step in
+// when it is out of reach.
+static void pickNetwork(const std::string &name) {
+  Settings s = settings;
+  bool have = name.empty();
+  for (auto &n : known) have |= n.ssid == name;
+  if (!have) addNet(s.ssid, s.pass, s.nets, name, "");          // an open one
+  s.wifi = name;
+  { Hold h; settings = s; }
+  if (!portal::store(s)) flash("Could not save the choice", 3000);
+  listKnown();
+  const bool on = WiFi.status() == WL_CONNECTED;
+  if (name.empty() ? on : on && name == WiFi.SSID().c_str()) return;
+  if (scanning) { esp_wifi_scan_stop(); WiFi.scanDelete(); scanning = false; }
+  order.clear();
+  quickJoin = false;
+  noInternet = false;
+  wifiSays(name, WifiFail::None);
+  WiFi.disconnect();
+  brainDrop = voiceDrop = true;
+  if (name.empty()) { joining.clear(); return; }                // looks which one is strongest
+  for (auto &n : known) if (n.ssid == name) { join(n); break; }
+  pickedAt = millis() | 1;
+}
+
+static const char *strength(int dbm) { return dbm > -60 ? "strong" : dbm > -75 ? "fair" : "weak"; }
+static void showNetworks() {
+  auto &f = picker.facts;
+  const bool on = WiFi.status() == WL_CONNECTED;
+  const std::string here = on ? WiFi.SSID().c_str() : "";
+  f.wifi = on ? here + (noInternet ? ", no internet" : "") : joining.empty() ? "Looking for networks" : failOf(joining) == WifiFail::None ? "Joining " + joining : "Not connected";
+  if (picker.page() != Picker::Networks || picker.held()) return;         // rows do not move under a finger
+  f.wifiFoot = scanning ? "Looking for networks..." : "Only 2.4 GHz networks show up";
+  auto &l = f.networks;
+  l.clear();
+  l.push_back({"Automatic", "The strongest one it knows", settings.wifi.empty(), false});
+  auto add = [&](const std::string &name, const Seen *s) {
+    for (auto &x : l) if (&x != &l[0] && x.name == name) return;
+    bool mine = false;
+    for (auto &n : known) mine |= n.ssid == name;
+    const WifiFail bad = failOf(name);
+    const std::string how = s ? strength(s->signal) : "";
+    std::string about;
+    if (on && name == here) about = noInternet ? "Joined, but no internet" : std::string("Connected, ") + strength(WiFi.RSSI());
+    else if (!on && name == joining && bad == WifiFail::None) about = "Joining...";
+    else if (mine && bad != WifiFail::None && (s || bad != WifiFail::Away)) about = bad == WifiFail::Away ? "Saved, " + how : wifiShort(bad);
+    else if (mine) about = s ? "Saved, " + how : "Saved, not in reach";
+    else about = (s && s->open ? "No password, " : "Needs its password, ") + how;
+    l.push_back({name, about, settings.wifi == name, mine ? bad == WifiFail::Password : !(s && s->open)});
+  };
+  auto find = [&](const std::string &name) { const Seen *b = nullptr; for (auto &s : seen) if (s.name == name && (!b || s.signal > b->signal)) b = &s; return b; };
+  if (on) add(here, find(here));
+  for (int pass = 0; pass < 2; pass++)          // those it knows, then the others, the strongest first as the scan sorts them
+    for (auto &s : seen) { bool mine = false; for (auto &n : known) mine |= n.ssid == s.name; if (mine == !pass && l.size() < 16) add(s.name, find(s.name)); }
+  for (auto &n : known) add(n.ssid, find(n.ssid));
+}
+
 static void keepOnline() {
   if (radioOff) return;
-  static uint32_t since = millis();
+  static uint32_t since = millis(), askAgain = 0;
+  if (borrowed && WiFi.status() == WL_CONNECTED && (badAddress || (!leaseGood() && handsFree == Free::Off && !brainBusy && !voiceBusy))) {
+    Serial.println("wifi: asking for an address");
+    lease.at = 0;
+    askForAddress();
+    askAgain = millis() | 1;
+  }
+  badAddress = false;
+  if (askAgain && millis() - askAgain > 3000) { askAgain = 0; noteLease(); checkWanted = true; xTaskNotifyGive(brainTask); }
   if (quickJoin) {
     if (WiFi.status() == WL_CONNECTED) quickJoin = false;
     else if (millis() - rejoinAt > 5000) {      // it is not there any more: search as usual
       quickJoin = false;
       WiFi.disconnect();
+      askForAddress();
       if (known.size() < 2) join(known[0]); else since = millis() - 9000;
     }
     else since = millis();
     if (quickJoin) return;
   }
-  static bool scanning = false;
-  if (WiFi.status() == WL_CONNECTED) { since = millis(); order.clear(); return; }
-  if (known.size() < 2) return;                 // the radio keeps trying a single one by itself
+  const bool page = picker.page() == Picker::Networks, on = WiFi.status() == WL_CONNECTED;
+  if (pickedAt) { since = pickedAt; pickedAt = 0; }
   if (scanning) {
     const int n = WiFi.scanComplete();
-    if (n == WIFI_SCAN_RUNNING && millis() - since < 15000) return;
-    std::vector<std::pair<std::string, int>> seen;
-    for (int i = 0; i < n; i++) seen.push_back({WiFi.SSID(i).c_str(), (int)WiFi.RSSI(i)});
+    if (n == WIFI_SCAN_RUNNING && millis() - scanAt < 15000) { if (on) since = millis(); return; }
+    if (n >= 0) {
+      seen.clear();
+      for (int i = 0; i < n; i++) if (WiFi.SSID(i).length()) seen.push_back({WiFi.SSID(i).c_str(), (int)WiFi.RSSI(i), WiFi.encryptionType(i) == WIFI_AUTH_OPEN});
+      Serial.printf("wifi: %d in sight\n", n);
+    }
     WiFi.scanDelete();
     scanning = false;
-    order = bestFirst(known, seen);
-  } else if (millis() - since < 9000 && !joining.empty() && !(WiFi.status() == WL_NO_SSID_AVAIL && millis() - since > 2500)) return;
-  else if (order.empty()) {
-    WiFi.disconnect();
-    WiFi.scanNetworks(true);
-    scanning = true;
+    scanAt = millis();
+    if (on) { since = millis(); return; }
+    std::vector<std::pair<std::string, int>> sight;
+    for (auto &s : seen) sight.push_back({s.name, s.signal});
+    order = bestFirst(known, sight);
+    preferNet(order, settings.wifi);
+  } else if (on) {
     since = millis();
+    order.clear();
+    static uint32_t askedAt = 0;
+    if (noInternet && !brainBusy && millis() - askedAt > 15000) { askedAt = millis(); checkWanted = true; xTaskNotifyGive(brainTask); }     // perhaps it has by now
+    if (page && (!scanAt || millis() - scanAt > 12000)) startScan();       // keeps the list fresh while somebody looks
     return;
+  } else {
+    // Give it 9 seconds, or less once it has said no.
+    const uint32_t tried = millis() - since;
+    if (!joining.empty() && tried < 9000 && !(failOf(joining) != WifiFail::None && tried > 4000)) return;
+    if (!joining.empty() && failOf(joining) == WifiFail::None) {
+      bool near = false;
+      for (auto &s : seen) near |= s.name == joining;
+      wifiSays(joining, joinedAt ? WifiFail::NoAddress : near ? WifiFail::Refused : WifiFail::Away);
+    }
+    if (order.empty()) {
+      WiFi.disconnect();
+      startScan();
+      since = millis();
+      return;
+    }
   }
   WiFi.disconnect();
   join(order.front());
@@ -1037,8 +1283,6 @@ static void describe(ui::View &v) {
   const Side at = side;
   static uint32_t endedAt = 0;
   const bool playing = sound == audio::State::Playing;
-  static bool wasOnline = false;
-  if (WiFi.status() == WL_CONNECTED) wasOnline = true;
   if (listening || busy || playing || mode != Free::Off) { lastActive = millis(); endedAt = millis(); }
 
   const bool open = mode == Free::Steps && listening, live = mode == Free::Live;
@@ -1060,15 +1304,90 @@ static void describe(ui::View &v) {
   else if (!soundOk) { v.mode = ui::Mode::Trouble; v.caption = "The audio chip did not answer. Restart the board."; }
   else if ((int32_t)(noticeUntil - millis()) > 0) v.caption = notice;
   else if (WiFi.status() != WL_CONNECTED) {
-    static uint32_t from = millis();
     v.mode = ui::Mode::Thinking;
     v.caption = joining.empty() ? "Looking for your Wi-Fi" : "Joining " + joining;
-    if (wasOnline) { from = millis(); wasOnline = false; }
-    if (millis() - from > 25000 && known.size() < 2) { v.mode = ui::Mode::Trouble; v.caption = "Can't join " + settings.ssid + ". Hold BOOT for 2 seconds to change it."; }
-    else if (millis() - from > 40000) v.note = "Hold BOOT for 2 seconds\nto add another network";
+    std::vector<std::pair<std::string, WifiFail>> tried;
+    for (auto &n : known) if (const WifiFail f = failOf(n.ssid); f != WifiFail::None) tried.push_back({n.ssid, f});
+    if (tried.size() == known.size()) { v.mode = ui::Mode::Trouble; v.caption = wifiProblem(tried); }   // every one was tried
+    v.note = "Tap to choose a network";
+  } else if (noInternet) {
+    v.mode = ui::Mode::Trouble;
+    v.caption = std::string("Joined \"") + WiFi.SSID().c_str() + "\", but it has no internet. It may want you to log in.";
+    v.note = "Swipe left to choose another";
   } else if (!caption.empty() && millis() - endedAt < 6000) v.caption = caption;   // leave the last line up
   else v.caption = IDLE;
   if ((int32_t)(volumeUntil - millis()) > 0) v.volume = volume;
+}
+
+// ---- Updates and the Speed page -----------------------------------------------------------------
+static void showFacts(const Charge &power) {
+  const update::Info u = update::info();
+  auto &f = picker.facts;
+  const std::string mine = "Version " + std::to_string(BUILD), next = "Version " + std::to_string(u.build);
+  const bool strong = !power.ok || power.usb || power.percent >= 30;
+  f.ready = f.installs = f.busy = false;
+  f.progress = -1;
+  f.now = mine; f.big = mine; f.small.clear(); f.button = "Check again";
+  switch (u.state) {
+    case update::State::Unknown: case update::State::Checking: f.small = "Looking for a newer one..."; f.button.clear(); break;
+    case update::State::None: f.now += ", the newest"; f.small = "This is the newest version."; break;
+    case update::State::Failed: f.small = u.trouble; break;
+    case update::State::Ready:
+      f.ready = !u.failedBefore; f.installs = true;
+      f.now = next + " is ready"; f.big = f.now;
+      f.small = u.about + "\n" + (u.failedBefore ? "It did not work last time, so " + mine + " came back." : !strong ? "Plug it in, or charge it to 30% first."
+                                                   : "Takes about a minute. Your settings and history stay.");
+      f.button = strong ? "Update now" : "";
+      break;
+    case update::State::Loading:
+      f.busy = true; f.progress = u.progress; f.button.clear();
+      f.big = "Getting " + next + ", " + std::to_string((int)(u.progress * 100)) + "%";
+      f.small = "If this stops halfway, your version just stays as it is.";
+      break;
+    case update::State::Restarting: f.busy = true; f.progress = 1; f.button.clear(); f.big = "Restarting"; f.small = "The new version starts in a moment."; break;
+  }
+  if (picker.page() != Picker::Speed) return;
+  using namespace perf;
+  auto &s = f.speed;
+  s.clear();
+  char b[48];
+  auto row = [&](const char *name, const std::string &v) { s.push_back({name, v}); };
+  auto ms = [](uint32_t v) { return v ? seconds(v) : std::string("-"); };
+  snprintf(b, sizeof b, "%.0f / %.0f fps", fpsBusy, fpsCalm); row("Moving, calm", b);
+  snprintf(b, sizeof b, "%.1f ms", drawMs); row("Drawing a frame", b);
+  row("Hands-free answer", shown(liveReply));
+  row("Hold to talk answer", shown(holdReply));
+  row("- hearing", shown(hearing));
+  row("- thinking", shown(thinking));
+  row("- voice", shown(speaking));
+  row("Live line opens", ms(liveMs));
+  row("Secure connection", ms(connectMs));
+  row("Wi-Fi after sleep", shown(perf::joining));
+  if (WiFi.status() == WL_CONNECTED) { snprintf(b, sizeof b, "%d dBm", (int)WiFi.RSSI()); row("Wi-Fi signal", b); }
+  auto rate = [&](const char *name, bool asleep) {
+    const float r = drain.perHour(asleep);
+    if (r >= 0) snprintf(b, sizeof b, "%.1f%% an hour", r); else snprintf(b, sizeof b, "%lu min so far", (unsigned long)drain.minutes(asleep));
+    row(name, b);
+  };
+  rate("Battery, awake", false);
+  rate("Battery, asleep", true);
+  snprintf(b, sizeof b, "v%d, %u KB free", BUILD, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024)); row("Version, memory", b);
+}
+
+// A new version must show within a few minutes that the screen and touch work, and that it can
+// reach the updates, so that there is always a way to the next one.
+static void runUpdates(bool online, uint32_t frames) {
+  static uint32_t lookAt = millis() + 25000, triedAt = 0;
+  const bool quiet = handsFree == Free::Off && !listening && !brainBusy && !voiceBusy && !answering();
+  if (update::onTrial()) {
+    if (updatesWork && frames > 100 && board::hasTouch()) update::prove();
+    else if (online && quiet && !updatesWork && millis() - triedAt > 15000) { triedAt = millis(); updateWanted = LookForUpdate; xTaskNotifyGive(brainTask); }
+  } else if (online && quiet && (int32_t)(millis() - lookAt) > 0) {         // once a day
+    lookAt = millis() + 24 * 3600 * 1000UL;
+    if (update::info().state != update::State::Ready) { updateWanted = LookForUpdate; xTaskNotifyGive(brainTask); }
+  }
+  const std::string news = update::news();
+  if (!news.empty()) flash(news.c_str(), 10000);
 }
 
 void setup() {
@@ -1078,6 +1397,7 @@ void setup() {
   Serial.setTxTimeoutMs(0);                     // never wait for a computer that is not listening
 #endif
   shared = xSemaphoreCreateMutex();
+  update::begin();
   const bool display = board::begin();
   uint32_t *lut = (uint32_t *)ps_malloc(ui::Screen::LUT_BYTES);
   if (!lut || !display) {
@@ -1131,8 +1451,15 @@ void setup() {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  known = unpackNets(settings.nets);
-  known.insert(known.begin(), Net{settings.ssid, settings.pass});
+  listKnown();
+#ifdef QEMU_TEST
+  fakeWiFi.failed = [](const char *ssid, int reason) { wifiLost(ssid, reason); };
+#else
+  WiFi.onEvent([](arduino_event_id_t id, arduino_event_info_t i) {
+    if (id == ARDUINO_EVENT_WIFI_STA_CONNECTED) joinedAt = millis() | 1;
+    else if (id == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) wifiLost(std::string((const char *)i.wifi_sta_disconnected.ssid, i.wifi_sta_disconnected.ssid_len), i.wifi_sta_disconnected.reason);
+  });
+#endif
   if (known.size() < 2) join(known[0]);         // or else keepOnline() looks which one is strongest
 }
 
@@ -1144,7 +1471,13 @@ void loop() {
   static TimeToFull toFull;
   static int minutesLeft = -1, warned = 100;
   static bool wasOnline = false;
+  static uint32_t allFrames = 0, windowAt = 0, windowFrames = 0;
+  static bool windowBusy = false;
   const uint32_t now = millis();
+#ifdef BREAK_TEST                               // emulator only: versions that must be taken back
+  if (BREAK_TEST == 1 && now > 6000) abort();
+  if (BREAK_TEST == 2 && now > 6000) for (;;) {}
+#endif
 
   handleButton();
   handlePower();
@@ -1157,6 +1490,15 @@ void loop() {
     keepOnline();
     const bool online = WiFi.status() == WL_CONNECTED;
     if (online && !wasOnline) {
+      static uint32_t counted = 0;
+      if (rejoinAt && counted != rejoinAt) { counted = rejoinAt; perf::joining.add(millis() - rejoinAt); Serial.printf("wifi: back in %lu ms%s\n", (unsigned long)(millis() - rejoinAt), borrowed ? ", same address" : ""); }
+      noteLease();
+      noInternet = false;
+      wifiSays(WiFi.SSID().c_str(), WifiFail::None);
+      {                                         // the next drop starts afresh, but a wrong password stays wrong
+        Hold h;
+        for (size_t i = fails.size(); i--;) if (fails[i].second != WifiFail::Password) fails.erase(fails.begin() + i);
+      }
       Serial.printf("wifi: %s, signal %d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
       static std::string before;
       if (before != WiFi.SSID().c_str()) {
@@ -1171,6 +1513,7 @@ void loop() {
       xTaskNotifyGive(brainTask);
     }
     wasOnline = online;
+    runUpdates(online, allFrames);
     // The radio naps between beacons to save power, which slows a conversation down.
     static bool awake = false;
     const bool wantAwake = millis() - lastActive < 20000;
@@ -1182,6 +1525,7 @@ void loop() {
     const auto was = power.state;
     power = board::readPower();
     minutesLeft = toFull.minutes(power, now);
+    if (power.ok && power.battery) perf::drain.sample(!power.usb, power.percent, resting && radioOff, now);
     if (power.ok && old.ok && power.battery && !setupMode) {
       char b[48];
       if (power.usb && !old.usb) { snprintf(b, sizeof b, "Charging from %d%%", power.percent); flash(b, 4000); lastActive = millis(); }
@@ -1214,7 +1558,9 @@ void loop() {
     }
   }
 
-  if (!setupMode && v.mode == ui::Mode::Idle && v.caption == IDLE && v.note.empty()) v.note = "Swipe left: settings\nSwipe right: history";
+  if (!setupMode && v.mode == ui::Mode::Idle && v.caption == IDLE && v.note.empty()) v.note = picker.facts.ready ? "Update ready\nSwipe left to see it" : "Swipe left: settings\nSwipe right: history";
+  if (!setupMode) { showFacts(power); showNetworks(); }
+  if (picker.facts.busy) lastActive = millis();
   tm c;
   if (!setupMode && localNow(c)) { char b[8]; strftime(b, sizeof b, "%H:%M", &c); v.time = b; }
   if (picker.isOpen()) {
@@ -1232,6 +1578,12 @@ void loop() {
     if (picker.page() == Picker::Story) showTalk(v.menu);
   }
 
+#ifdef QEMU_TEST
+  static std::string said;
+  std::string says = v.caption;
+  for (auto &r : v.menu.rows) says += " | " + r.name + ": " + r.small;
+  if (says != said) { said = says; Serial.printf("[emu] %lu SCREEN %s\n", (unsigned long)now, says.c_str()); }
+#endif
   // OLEDs wear where they are lit, so dim soon and switch off after a while.
   const uint32_t idle = millis() - lastActive;
   const bool off = dark || idle > (power.ok && !power.usb ? OFF_ON_BATTERY : OFF_ON_USB);
@@ -1243,20 +1595,30 @@ void loop() {
     board::brightness((uint8_t)glow);
   }
   screenOff = off;
-  if (off && glow == 0) { last = now; sleepOn(power.ok && !power.usb); return; }
+  if (off && glow == 0) {
+    last = now;
+    windowAt = 0;
+    if (update::onTrial()) delay(30); else sleepOn(power.ok && !power.usb);
+    return;
+  }
 
   screen.frame(v, (now - last) / 1000.0f);
   last = now;
-  for (int y = 0; y < ui::H; y += board::STRIP_ROWS) {
-    uint16_t *b = board::stripBuffer();
-    screen.strip(y, board::STRIP_ROWS, b);
-    board::sendStrip(y, b);
-  }
-  frames++; drawMs += millis() - now;
+  drawScreen();
+  frames++; allFrames++; drawMs += millis() - now;
   if (now - reportAt > 10000) {
     Serial.printf("%.1f fps, %.1f ms a frame, free %u internal\n", frames * 1000.0f / (now - reportAt), (float)drawMs / frames,
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     reportAt = now; frames = drawMs = 0;
   }
-  delay(millis() - now < 28 ? 28 - (millis() - now) : 1);
+  // 50 frames a second while something happens, fewer to save power once it has been calm for a while.
+  const bool busy = v.mode != ui::Mode::Idle || v.volume >= 0;
+  const uint32_t pace = busy || picker.isOpen() || idle < 10000 ? 20 : idle < DIM_AFTER ? 33 : 50;
+  if (!windowAt || windowBusy != busy || picker.isOpen()) { windowAt = millis(); windowFrames = 0; windowBusy = busy; }
+  else if (++windowFrames, millis() - windowAt > 2000) {
+    (busy ? perf::fpsBusy : perf::fpsCalm) = windowFrames * 1000.0f / (millis() - windowAt);
+    if (busy) perf::drawMs = perf::drawMs ? perf::drawMs * .7f + (millis() - now) * .3f : millis() - now;
+    windowAt = millis(); windowFrames = 0;
+  }
+  delay(millis() - now < pace ? pace - (millis() - now) : 1);
 }

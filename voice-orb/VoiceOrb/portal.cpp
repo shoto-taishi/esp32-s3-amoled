@@ -20,6 +20,7 @@ static String apName, apPass, networks;
 static std::vector<uint8_t> code;
 static int codeSize = 0;
 static uint32_t restartAt = 0;
+static std::string wanted;                      // the network that was tapped on the orb, whose password is missing
 
 // ---- Saved settings ------------------------------------------------------------------
 // They live in the usual settings area (NVS). Flashing the full image wipes that area,
@@ -30,7 +31,7 @@ static const Item ITEMS[] = {{"ssid", &Settings::ssid}, {"pass", &Settings::pass
                              {"voice", &Settings::voice}, {"prompt", &Settings::prompt},
                              {"ap", &Settings::ap}, {"zhspeak", &Settings::zhSpeak}, {"zhvoice", &Settings::zhVoice},
                              {"live", &Settings::live}, {"livevoice", &Settings::liveVoice}, {"nets", &Settings::nets},
-                             {"clock", &Settings::clock}, {"keep", &Settings::keep}};     // the order is part of the copy's format: only append
+                             {"clock", &Settings::clock}, {"keep", &Settings::keep}, {"wifi", &Settings::wifi}};     // the order is part of the copy's format: only append
 static constexpr uint8_t COUNT = sizeof ITEMS / sizeof *ITEMS;
 static constexpr uint32_t MAGIC = 0x3142524F;   // "ORB1"
 static constexpr size_t COPY_SIZE = 16384;
@@ -187,17 +188,18 @@ static void page() {
   field(h, "ssid", "Wi-Fi name", cur.ssid, "2.4 GHz only. On an iPhone hotspot, turn on Maximize Compatibility.", "list=nets required maxlength=32");
   h += "<datalist id=nets>" + networks + "</datalist>";
   const bool hasPass = !cur.pass.empty(), hasKey = !cur.key.empty();
-  field(h, "pass", "Wi-Fi password", "", hasPass ? "&#10003; Already saved. Only type one for a new network." : "",
+  field(h, "pass", "Wi-Fi password", "", cur.ssid == wanted && hasPass ? "The saved one was not accepted. Type it again." : hasPass ? "&#10003; Already saved. Only type one for a new network." : "",
         hasPass ? "type=password maxlength=63 placeholder=Saved" : "type=password maxlength=63");
   const std::vector<Net> nets = unpackNets(cur.nets);
   if (!nets.empty()) {
     h += "<label>Other networks it knows</label><small>It joins whichever is in reach, the strongest first. Tick one to remove it.</small>";
     for (size_t i = 0; i < nets.size(); i++) h += "<label class=c><input type=checkbox name=drop" + String((int)i) + " value=1>" + esc(nets[i].ssid) + "</label>";
   }
-  h += "<details><summary>Add more Wi-Fi networks</summary><small>Home, work, a phone hotspot: it joins whichever is in reach, the strongest first. Up to 8 in all.</small>";
+  const bool asked = !wanted.empty() && wanted != cur.ssid;
+  h += String("<details") + (asked ? " open" : "") + "><summary>Add more Wi-Fi networks</summary><small>Home, work, a phone hotspot: it joins whichever is in reach, the strongest first. Up to 8 in all.</small>";
   for (int i = 0; i < 3; i++) {
     const String n(i);
-    h += "<label>Name</label><input name=addssid" + n + " list=nets maxlength=32 autocapitalize=off autocorrect=off spellcheck=false>"
+    h += "<label>Name</label><input name=addssid" + n + (asked && !i ? " value=\"" + esc(wanted) + "\"" : String("")) + " list=nets maxlength=32 autocapitalize=off autocorrect=off spellcheck=false>"
          "<label>Password</label><input name=addpass" + n + " type=password maxlength=63>";
   }
   h += "</details>";
@@ -245,6 +247,7 @@ static void save() {
     const std::string n = std::to_string(i);
     addNet(s.ssid, s.pass, s.nets, web.arg(("addssid" + n).c_str()).c_str(), web.arg(("addpass" + n).c_str()).c_str());
   }
+  if (!wanted.empty() && (s.ssid == wanted || s.nets.find(wanted + "\t") != std::string::npos)) s.wifi = wanted;     // and join it first
   if (!key.empty()) s.key = key;
   if (!complete(s)) { web.sendHeader("Location", "/"); web.send(303); return; }
   for (int i : {3, 4, 5, 6, 7, 9, 10, 11, 12}) {                  // models, voices and personality
@@ -277,6 +280,10 @@ static void encode(const char *text) {
 
 void begin(const Settings &now) {
   cur = now;
+  Preferences p;
+  p.begin("voiceorb", false);
+  if (p.isKey("wanted")) { wanted = p.getString("wanted").c_str(); p.remove("wanted"); }
+  p.end();
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   const int n = WiFi.scanNetworks();

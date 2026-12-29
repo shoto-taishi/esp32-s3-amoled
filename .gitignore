@@ -2,6 +2,8 @@
 *.bin
 !/voice-orb/VoiceOrb-merged.bin
 !/voice-orb/VoiceOrb-update.bin
+!/voice-orb/partitions.bin
+!/voice-orb/boot_app0.bin
 !/liquid-clock/LiquidClock-merged.bin
 *backup*/
 

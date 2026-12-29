@@ -15,7 +15,9 @@
 #include "clock.h"
 #include "diary.h"
 #include "known.h"
+#include "perf.h"
 #include "picker.h"
+#include "release.h"
 static int bad = 0;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); bad++; } } while (0)
 struct Tcp : Transport {
@@ -116,32 +118,59 @@ static void more(Tcp &, Http &h) {
     auto tap = [&](float x, float y) { p.touch(true, x, y, t += 40, k); p.touch(true, x + 3, y - 2, t += 40, k); return p.touch(false, 0, 0, t += 40, k); };
     auto drag = [&](float x0, float y0, float x1, float y1) { p.touch(true, x0, y0, t += 30, k); for (int i = 1; i <= 8; i++) p.touch(true, x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8, t += 30, k); const auto e = p.touch(false, 0, 0, t += 30, k); for (int i = 0; i < 100; i++) p.glide(.03f, 2000, k); return e; };
     CHECK(tap(100, 100) == P::Nothing && !p.isOpen());
-    p.openMenu(t); CHECK(tap(100, 190) == P::Nothing && p.list() == P::Chat);
+    p.openMenu(t); CHECK(tap(100, 266) == P::Nothing && p.list() == P::Chat);
     CHECK(tap(100, 160) == P::Nothing && p.page() == P::List);       // only Automatic yet, so nothing below it
     p.mark(P::Chat, 1, true); p.mark(P::Chat, 2, false); p.mark(P::Chat, 4, true); ui::Menu m; p.view(k, "", m); CHECK(m.rows.size() == 3 && m.rows[0].checked);
     CHECK(tap(100, 230) == P::Changed && k.chat == "mistralai/mistral-large-2512" && p.page() == P::Menu);
-    p.reset(); p.mark(P::Chat, 4, false); tap(100, 190); p.view(k, "", m); CHECK(m.rows.size() == 2 && m.rows[1].checked && m.rows[1].small == "Not available here");
-    CHECK(tap(100, 100) == P::Changed && k.chat == Settings().chat); tap(100, 190); CHECK(tap(100, 100) == P::Nothing && p.page() == P::Menu);
+    p.reset(); p.mark(P::Chat, 4, false); tap(100, 266); p.view(k, "", m); CHECK(m.rows.size() == 2 && m.rows[1].checked && m.rows[1].small == "Not available here");
+    CHECK(tap(100, 100) == P::Changed && k.chat == Settings().chat); tap(100, 266); CHECK(tap(100, 100) == P::Nothing && p.page() == P::Menu);
     CHECK(drag(100, 200, 260, 205) == P::Nothing && !p.isOpen());     // sideways: back
-    p.openMenu(t); tap(100, 100); CHECK(p.list() == P::LiveVoice); drag(260, 200, 100, 190); CHECK(p.page() == P::Menu); tap(60, 40); CHECK(!p.isOpen());
-    p.openMenu(t); tap(100, 400); CHECK(p.list() == P::Clock); drag(100, 400, 100, 50); tap(100, 380); CHECK(k.clock != "HKT-8" && k.clock != "hand" && p.page() == P::Menu); printf("  zone %s\n", k.clock.c_str());
-    tap(100, 400); CHECK(tap(100, 170) == P::Nothing && p.wantsDial() && !p.wantsDial()); p.openDial(23, 59);
+    p.openMenu(t); tap(100, 176); CHECK(p.list() == P::LiveVoice); drag(260, 200, 100, 190); CHECK(p.page() == P::Menu); tap(60, 40); CHECK(!p.isOpen());
+    auto low = [&] { drag(100, 440, 100, 90); drag(100, 440, 100, 90); }; p.openMenu(t); low(); tap(100, 170); CHECK(p.list() == P::Clock); drag(100, 400, 100, 50); tap(100, 380); CHECK(k.clock != "HKT-8" && k.clock != "hand" && p.page() == P::Menu); printf("  zone %s\n", k.clock.c_str());
+    low(); tap(100, 170); CHECK(tap(100, 170) == P::Nothing && p.wantsDial() && !p.wantsDial()); p.openDial(23, 59);
     tap(90, 110); CHECK(p.hour() == 0); tap(90, 290); CHECK(p.hour() == 23); tap(270, 110); CHECK(p.minute() == 0 && p.hour() == 23); tap(270, 290); CHECK(p.minute() == 59);
     for (int i = 0; i < 60; i++) p.touch(true, 270, 110, t += 30, k);
     p.touch(false, 0, 0, t += 30, k); CHECK(p.minute() > 5 && p.minute() < 20);
     CHECK(tap(180, 390) == P::SetTime && k.clock == "hand" && p.page() == P::Menu);
-    drag(100, 400, 100, 100); tap(100, 400); CHECK(p.list() == P::Keep); CHECK(tap(100, 230) == P::Nothing); p.view(k, "", m); CHECK(m.rows[2].small.find("again") != std::string::npos); CHECK(tap(100, 230) == P::Clear && p.page() == P::Story);
+    low(); tap(100, 240); CHECK(p.list() == P::Keep); CHECK(tap(100, 230) == P::Nothing); p.view(k, "", m); CHECK(m.rows[2].small.find("again") != std::string::npos); CHECK(tap(100, 230) == P::Clear && p.page() == P::Story);
     p.openStory(t); p.glide(.03f, 0, k); p.glide(.03f, 2000, k); p.view(k, "", m); CHECK(m.scroll > 1600); drag(100, 100, 100, 300); p.view(k, "", m); CHECK(m.scroll < 1500 && m.scroll > 500); drag(100, 200, 300, 200); CHECK(!p.isOpen());
-    for (int i = 0; i < 200000; i++) { if (!p.isOpen()) p.openMenu(t); if (rand() % 97 == 0) p.openDial(3, 3); if (rand() % 13 == 0) p.mark(rand() % 4, rand() % 5, rand() % 2); p.touch(rand() % 4, rand() % 368, rand() % 448, t += rand() % 60, k); p.glide(.03f, rand() % 3000, k); p.wantsDial(); p.view(k, "x", m); CHECK(m.scroll >= 0); }
+    // Updates and speed are the last two rows, and an update that waits is the first.
+    p.openMenu(t); low(); CHECK(tap(100, 400) == P::Nothing && p.page() == P::Speed); p.facts.speed = {{"a", "b"}}; p.view(k, "", m); CHECK(m.lines.size() == 1); tap(100, 40);
+    low(); CHECK(tap(100, 320) == P::Look && p.page() == P::Updates); p.facts.button = ""; CHECK(tap(180, 390) == P::Nothing); p.facts.button = "Check again"; CHECK(tap(180, 390) == P::Look);
+    p.facts.ready = p.facts.installs = true; p.facts.button = "Update now"; tap(100, 40); CHECK(p.page() == P::Menu); CHECK(tap(100, 100) == P::Nothing && p.page() == P::Updates); CHECK(tap(180, 200) == P::Nothing); CHECK(tap(180, 390) == P::Install);
+    p.facts.busy = true; tap(100, 40); drag(100, 200, 260, 205); CHECK(p.page() == P::Updates); p.facts.busy = false; tap(100, 40);
+    CHECK(tap(100, 266) == P::Nothing && p.list() == P::LiveVoice); p.close();
+    p.facts.ready = false; p.openMenu(t); p.facts.networks = {{"Automatic", "", true, false}, {"Home", "Saved, strong", false, false}, {"Cafe", "Needs its password, fair", false, true}};
+    tap(100, 100); CHECK(p.page() == P::Networks); p.view(k, "", m); CHECK(m.rows.size() == 3 && m.rows[0].checked); CHECK(tap(100, 170) == P::Join && p.network() == "Home" && p.page() == P::Networks); CHECK(tap(100, 100) == P::Join && p.network().empty());
+    CHECK(tap(100, 240) == P::Nothing && p.page() == P::Password); CHECK(tap(180, 200) == P::Nothing); CHECK(tap(180, 390) == P::Setup && p.network() == "Cafe"); tap(100, 40); CHECK(p.page() == P::Networks); CHECK(tap(100, 440) == P::Nothing); tap(100, 40); CHECK(p.page() == P::Menu); p.close(); p.facts.ready = false;
+    for (int i = 0; i < 200000; i++) { if (rand() % 999 == 0) p.facts.ready = rand() % 2; if (!p.isOpen()) p.openMenu(t); if (rand() % 97 == 0) p.openDial(3, 3); if (rand() % 13 == 0) p.mark(rand() % 4, rand() % 5, rand() % 2); p.touch(rand() % 4, rand() % 368, rand() % 448, t += rand() % 60, k); p.glide(.03f, rand() % 3000, k); p.wantsDial(); p.view(k, "x", m); CHECK(m.scroll >= 0); }
   }
   { // Wi-Fi networks
     std::string mp = "a", ot; addNet("Main", mp, ot, "B", "b"); addNet("Main", mp, ot, "C", "c"); addNet("Main", mp, ot, "B", "b2"); addNet("Main", mp, ot, "Main", "a2"); addNet("Main", mp, ot, "", "x");
     CHECK(mp == "a2" && ot == "C\tc\nB\tb2\n");
     auto n = unpackNets("Cafe\tp3\nHotel\tp2\n"); CHECK(n.size() == 2 && n[1].ssid == "Hotel" && n[1].pass == "p2"); CHECK(packNets(n) == "Cafe\tp3\nHotel\tp2\n"); CHECK(unpackNets("").empty());
     auto o = bestFirst(n, {{"Other", -20}, {"Hotel", -70}}); CHECK(!o.empty() && o[0].ssid == "Hotel");
+    preferNet(o, "Cafe"); CHECK(o.size() == 2 && o[0].ssid == "Cafe" && o[1].ssid == "Hotel"); preferNet(o, "none"); preferNet(o, ""); CHECK(o[0].ssid == "Cafe");
+    using F = WifiFail; CHECK(wifiProblem({}).empty()); CHECK(wifiProblem({{"A", F::Away}, {"B", wifiFail(15)}}) == "Wrong password for \"B\"."); CHECK(wifiProblem({{"A", F::Away}, {"B", F::Away}}).find("None of your 2") == 0); CHECK(wifiProblem({{"A", wifiFail(201)}}).find("Can't find \"A\"") == 0); CHECK(wifiProblem({{"A", F::NoAddress}, {"B", wifiFail(5)}}).find("\"A\" let") == 0);
   }
 }
+static void updates() {
+  const std::string good = "voice-orb-update 1\nbuild 3\npath /a/b/c.bin\nsize 3000000\nsha256 " + std::string(62, '0') + "af\nabout New things: 你好\n", sig = "sig QUJD\n";
+  Release r; CHECK(r.read(good + sig) && r.build == 3 && r.size == 3000000 && r.sha[31] == 0xAF && r.path == "/a/b/c.bin" && r.about == "New things: 你好" && r.signedBytes == good.size() && r.sig == "QUJD");
+  CHECK(!r.read(good)); CHECK(!r.read("")); CHECK(!r.read(good + sig + "build 9\n")); CHECK(!r.read(good + "build 9\n" + sig)); CHECK(!r.read("x" + good + sig)); CHECK(!r.read(good + "extra 1\n" + sig));
+  for (size_t i = 0; i < good.size(); i++) CHECK(!r.read(good.substr(0, i)));
+  srand(2); for (int i = 0; i < 100000; i++) { std::string b = good + sig; for (int k = rand() % 4 + 1; k--;) b[rand() % b.size()] = rand(); r.read(b); }
+  Tcp t; Http h(t); Cancel no = [] { return false; }; char b[4096];       // GitHub must never see the key, and a cut download goes on where it stopped
+  CHECK(h.request("GET", "/echo", "", 0, nullptr, no, 3000) == 200); std::string e = h.readAll(4000); CHECK(e.find("authorization") == std::string::npos && e.find("range") == std::string::npos);
+  h.from(500); CHECK(h.request("GET", "/echo", "", 0, nullptr, no, 3000) == 200); CHECK(h.readAll(4000).find("bytes=500-") != std::string::npos);
+  CHECK(h.request("GET", "/echo", "", 0, nullptr, no, 3000) == 200); CHECK(h.readAll(4000).find("bytes=") == std::string::npos); (void)b;
+  perf::Recent q; CHECK(q.middle() == 0); for (float v : {900.f, 100.f, 200.f}) q.add(v); CHECK(q.middle() == 200 && q.count() == 3); for (int i = 0; i < 20; i++) q.add(i); CHECK(q.middle() == 15 && q.count() == 9);
+  perf::asked(100, true); perf::sounded(1000); perf::sounded(5000); CHECK(perf::liveReply.count() == 1 && perf::liveReply.middle() == 899); perf::asked(100, false); perf::sounded(60000); CHECK(perf::holdReply.count() == 0);
+  perf::Drain d; uint32_t ms = 0; d.sample(false, 90, false, 0); for (int i = 0; i <= 1200; i++) d.sample(true, 90 - i / 120, false, ms += 3000);      // 10% in an hour awake
+  CHECK(fabs(d.perHour(false) - 10) < .2 && d.perHour(true) < 0); for (int i = 0; i <= 12000; i++) d.sample(true, 80 - i / 2400, true, ms += 3000); CHECK(fabs(d.perHour(true) - .5) < .02);
+}
 int main() {
+  updates();
   Tcp t; Http h(t); Settings s; s.key = "sk-or-test"; std::string e, text;
   Cancel no = [] { return false; };
   CHECK(checkKey(h, s, e));

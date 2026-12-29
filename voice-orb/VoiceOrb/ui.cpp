@@ -68,8 +68,11 @@ void Screen::begin(uint32_t *lut) {
       const uint32_t r = (uint32_t)(sqrtf(dx * dx + dy * dy) * 4 + .5f);     // quarter pixels
       lut_[y * BOX + x] = r << 16 | ((uint32_t)(a * 1024) & 1023);
     }
-  for (int i = 0; i < 1024; i++) {              // brightness by distance from a ring
-    const float d = (i - 512) / 4.0f;
+  for (int i = 0; i < 1024; i++) sin_[i] = sinf(i * TAU / 1024);
+  for (int i = 0; i < 784; i++) { const int v = i > 255 ? 255 : i; plain_.r[i] = v >> 3 << 11; plain_.g[i] = v >> 2 << 5; plain_.b[i] = v >> 3; }
+  for (int i = 0; i < 784; i++) for (auto c : {&Channels::r, &Channels::g, &Channels::b}) (turned_.*c)[i] = (uint16_t)((plain_.*c)[i] << 8 | (plain_.*c)[i] >> 8);
+  for (int i = 0; i < RINGS; i++) {             // brightness by distance from a ring
+    const float d = (i - MID) / 4.0f;
     body_[i] = fmaxf(0, d < 0 ? .07f + .55f * expf(d / 17) : .62f * expf(-d / 8) - .006f);
     rim_[i] = .5f * expf(-d * d / 3);
   }
@@ -140,7 +143,7 @@ void Screen::frame(const View &v, float dt) {
 
   const Look to = look(v.mode);
   const float k = 1 - expf(-dt * 6);
-  auto ease = [k](float &a, float b) { a += (b - a) * k; };
+  auto ease = [k](float &a, float b) { a += (b - a) * k; if (fabsf(b - a) < .05f) a = b; };
   for (int i = 0; i < 3; i++) { ease(now_.c[i].r, to.c[i].r); ease(now_.c[i].g, to.c[i].g); ease(now_.c[i].b, to.c[i].b); }
   ease(now_.radius, to.radius); ease(now_.wobble, to.wobble); ease(now_.speed, to.speed); ease(now_.react, to.react);
   level_ += (v.level - level_) * (1 - expf(-dt * (v.level > level_ ? 30 : 9)));
@@ -152,16 +155,22 @@ void Screen::frame(const View &v, float dt) {
     for (int l = 0; l < 3; l++) {
       const float ph = l * 2.1f, amp = now_.wobble + level_ * now_.react * .45f;
       const float base = now_.radius - l * 5 + level_ * now_.react * (1 - l * .25f) + 2.5f * sinf(t_ * 1.3f + ph);
+      // sin(nq + p) = sin(nq) cos(p) + cos(nq) sin(p), so that a table does nearly all of it.
+      const float p2 = t_ * (1.1f + l * .3f) + ph, p3 = ph * 2 - t_ * (1.7f - l * .4f), p5 = t_ * 2.3f + ph * 3;
+      const float s2 = amp * .55f * cosf(p2), c2 = amp * .55f * sinf(p2), s3 = amp * .35f * cosf(p3), c3 = amp * .35f * sinf(p3),
+                  s5 = amp * .20f * cosf(p5), c5 = amp * .20f * sinf(p5);
       for (int a = 0; a < 1024; a++) {
-        const float q = a * TAU / 1024;
-        const float r = base + amp * (.55f * sinf(2 * q + t_ * (1.1f + l * .3f) + ph) +
-                                      .35f * sinf(3 * q - t_ * (1.7f - l * .4f) + ph * 2) +
-                                      .20f * sinf(5 * q + t_ * 2.3f + ph * 3));
-        radius_[l][a] = (int16_t)(r * 4);
+        const int i2 = a * 2 & 1023, i3 = a * 3 & 1023, i5 = a * 5 & 1023;
+        float r = base + s2 * sin_[i2] + c2 * sin_[(i2 + 256) & 1023] + s3 * sin_[i3] + c3 * sin_[(i3 + 256) & 1023] +
+                  s5 * sin_[i5] + c5 * sin_[(i5 + 256) & 1023];
+        r = r < 24 ? 24 : r > 159 ? 159 : r;    // keeps orbRow() inside its tables
+        radius_[a][l] = (int16_t)(r * 4);
         if (r > top) top = r;
       }
       const Rgb c = now_.c[l];
-      for (int i = 0; i < 1024; i++) {
+      if (c.r == glowOf_[l].r && c.g == glowOf_[l].g && c.b == glowOf_[l].b) continue;
+      glowOf_[l] = c;
+      for (int i = 0; i < RINGS; i++) {
         const float g = body_[i], rim = rim_[i];
         auto ch = [&](float v) { const float o = v * g + (v * .4f + 150) * rim; return (uint32_t)(o > 255 ? 255 : o); };
         glow_[l][i] = ch(c.r) << 20 | ch(c.g) << 10 | ch(c.b);
@@ -204,6 +213,54 @@ void Screen::frame(const View &v, float dt) {
     }
     batteryX_ += -w - 31 - (v.charging ? 13 : 0);                       // the little battery goes left of the number
   }
+  damageKeys();
+}
+
+static int breath(float t) { return (int)(12 * sinf(t * 3)) * 4; }              // of the little battery while it charges
+
+// Everything but the orb changes rarely. A number for each strip tells when it did.
+void Screen::damageKeys() {
+  auto mix = [](uint32_t &h, uint32_t v) { h = (h ^ v) * 16777619u; h ^= h >> 15; };
+  uint32_t all = 2166136261u;
+  const Menu &m = v_.menu;
+  mix(all, m.page | (v_.mode == Mode::Setup ? 64 : 0));
+  if (m.page) {
+    mix(all, (int)m.scroll); mix(all, m.key); mix(all, m.version); mix(all, (int)(m.progress * 1000)); mix(all, m.button.size());
+    for (auto &r : m.rows) mix(all, r.checked | r.pressed << 1);
+  } else if (v_.mode == Mode::Setup) for (uint8_t c : v_.code) mix(all, c);
+  for (int s = 0; s < STRIPS; s++) key_[s] = all;
+  for (const Placed &p : text_) {
+    const int a = p.y, b = p.y + ((const Glyph *)p.glyph)->h * p.scale;
+    for (int s = a < 0 ? 0 : a / ROWS; s < STRIPS && s * ROWS < b; s++) {
+      mix(key_[s], p.x << 16 ^ p.y); mix(key_[s], (uint32_t)(uintptr_t)p.glyph); mix(key_[s], p.alpha | p.scale << 8 | p.clip << 16);
+    }
+  }
+  if (showsBattery()) {
+    uint32_t h = v_.battery << 2 | v_.charging << 1 | v_.full;
+    mix(h, batteryX_);
+    mix(h, (int)now_.c[0].r << 16 | (int)now_.c[0].g << 8 | (int)now_.c[0].b);
+    if (v_.charging) mix(h, breath(t_));
+    for (int s = 32 / ROWS; s * ROWS < 44; s++) mix(key_[s], h);
+  }
+  for (int s = 14 / ROWS; s * ROWS < 20; s++) mix(key_[s], v_.volume);
+  const bool orb = !m.page && v_.mode != Mode::Setup;
+  const float far = fmaxf(reach_, ring_ > 0 ? 137 : 0);
+  for (int s = 0; s < STRIPS; s++) {
+    const int a = s * ROWS, b = a + ROWS - 1, dy = CY < a ? a - CY : CY > b ? CY - b - 1 : 0;
+    const float in = far * far - (float)dy * dy;
+    half_[s] = orb && in > 0 ? (int16_t)fminf(BOX / 2, ceilf(sqrtf(in)) + 1) : 0;
+  }
+}
+
+bool Screen::damage(int s, int &x0, int &x1) {
+  const int h = half_[s] > shownHalf_[s] ? half_[s] : shownHalf_[s];
+  const bool all = !fresh_ || key_[s] != shown_[s];
+  shown_[s] = key_[s];
+  shownHalf_[s] = half_[s];
+  if (s == STRIPS - 1) fresh_ = true;
+  x0 = all ? 0 : (CX - h) & ~1;                 // the panel wants even columns
+  x1 = all ? W : (CX + h + 1) & ~1;
+  return all || h;
 }
 
 int Screen::width(const std::string &s, const Font &f) {
@@ -250,6 +307,7 @@ void Screen::menuText() {
   const Menu &m = v_.menu;
   left(m.title, FONT_BIG, 60, 60, W - 130, 255, 0);
   if (m.page == Menu::Story) { storyText(); return; }
+  if (m.page == Menu::Info) { infoText(); return; }
   if (m.page == Menu::Dial) {
     auto middle = [&](const std::string &s, const Font &f, int x, int y, int scale) {
       const size_t from = text_.size();
@@ -285,6 +343,20 @@ void Screen::menuText() {
   if (!m.foot.empty()) left(m.foot, FONT_SMALL, MENU_X + 18, y + 26, W - 24, 150, MENU_TOP);
 }
 
+void Screen::infoText() {
+  const Menu &m = v_.menu;
+  int y = MENU_TOP + 18;
+  for (auto &l : m.lines) {
+    left(l.name, FONT_SMALL, 28, y, W, 150, 0);
+    left(l.value, FONT_SMALL, W - 28 - width(l.value, FONT_SMALL), y, W, 255, 0);
+    y += INFO_LINE;
+  }
+  y += 14;
+  for (auto &l : wrap(m.big, FONT_BIG, W - 62)) { left(m.big.substr(l.a, l.b - l.a), FONT_BIG, 34, y, W, 255, 0); y += 34; }
+  for (auto &l : wrap(m.foot, FONT_SMALL, W - 62)) { left(m.foot.substr(l.a, l.b - l.a), FONT_SMALL, 34, y, W, 170, 0); y += 26; }
+  if (!m.button.empty()) left(m.button, FONT_BIG, (W - width(m.button, FONT_BIG)) / 2, DIAL_SAVE + 49, W, 255, 0);
+}
+
 static uint16_t rgb(int r, int g, int b) { return (uint16_t)(r >> 3 << 11 | g >> 2 << 5 | b >> 3); }
 
 void Screen::menuRow(int y, uint16_t *line) const {
@@ -303,9 +375,14 @@ void Screen::menuRow(int y, uint16_t *line) const {
     for (int x = x0 + in; x < x1 - in; x++) line[x] = fill;
   };
   const uint16_t plain = rgb(18, 22, 34), lit = rgb(24, 74, 70), pick = rgb(14, 44, 44);
-  if (m.page == Menu::List || m.page == Menu::Dial) chevron(38, 52, -1);
+  if (m.page == Menu::List || m.page == Menu::Dial || m.page == Menu::Info) chevron(38, 52, -1);
   else for (int s : {-1, 1}) { const int d = (y - 52) * s; if (d >= 0 && d <= 8) for (int k = 0; k < 3; k++) line[(m.page == Menu::Settings ? 34 + d : 42 - d) + k] = rgb(63, 208, 176); }   // towards the orb
   if (y < MENU_TOP) return;
+  if (m.page == Menu::Info) {
+    if (!m.button.empty()) box(60, W - 60, y - DIAL_SAVE - 8, 66, m.key == 4 ? lit : rgb(18, 92, 80));
+    if (m.progress >= 0 && y >= 318 && y < 328) for (int x = 34; x < W - 34; x++) line[x] = x - 34 < m.progress * (W - 68) ? rgb(63, 208, 176) : plain;
+    return;
+  }
   if (m.page == Menu::Dial) {
     for (int c = 0; c < 2; c++) {
       const int x0 = c ? W / 2 + 8 : 28, x1 = c ? W - 28 : W / 2 - 8, cx = (x0 + x1) / 2;
@@ -347,9 +424,7 @@ void Screen::orbRow(int y, uint32_t *acc) const {
     const int r = p >> 16, a = p & 1023;
     uint32_t s = 0;
     for (int l = 0; l < 3; l++) {
-      int d = r - radius_[l][a] + 512;
-      d = d < 0 ? 0 : d > 1023 ? 1023 : d;
-      s += glow_[l][d];                         // 10 bits a channel leaves room for the sum
+      s += glow_[l][r - radius_[a][l] + MID];   // 10 bits a channel leaves room for the sum
     }
     *o++ = s;
   }
@@ -380,46 +455,84 @@ void Screen::ringRow(int y, uint32_t *acc) const {
     }
 }
 
-void Screen::strip(int y0, int rows, uint16_t *out) const {
-  static const uint8_t DITHER[4] = {0, 5, 7, 2};
+static const uint8_t DITHER[4] = {0, 5, 7, 2};
+
+bool Screen::orbOnly(int y0, int rows, int x0, int x1) const {
+  if (v_.menu.page || v_.mode == Mode::Setup || ring_ > 0) return false;
+  if ((showsBattery() && y0 < 44 && y0 + rows > 32) || (v_.volume >= 0 && y0 < 20 && y0 + rows > 14)) return false;
+  for (const Placed &p : text_) {
+    const Glyph &g = *(const Glyph *)p.glyph;
+    if (p.y < y0 + rows && p.y + g.h * p.scale > y0 && p.x < x1 && p.x + g.w * p.scale > x0) return false;
+  }
+  return true;
+}
+
+// The same as orbRow() and the way it is turned into pixels in strip(), but in one go. Most of the
+// screen's work is here.
+void Screen::orbLine(int y, uint16_t *line, int x0, int x1) const {
+  const int ly = y - (CY - BOX / 2);
+  const float dy = y - CY + .5f, in = reach_ * reach_ - dy * dy;
+  int half = ly < 0 || ly >= BOX || in <= 0 ? 0 : (int)sqrtf(in);
+  if (half > CX - x0) half = CX - x0;
+  if (half > x1 - CX) half = x1 - CX;
+  memset(line + x0, 0, (CX - half - x0) * 2);
+  memset(line + CX + half, 0, (x1 - CX - half) * 2);
+  if (!half) return;
+  auto dither = [&](int x) { const uint32_t d = DITHER[(x & 1) | (y & 1) << 1]; return d << 20 | d >> 1 << 10 | d; };
+  const uint32_t d0 = dither(CX - half), d1 = dither(CX - half + 1);
+  const uint32_t *lut = lut_ + ly * BOX + BOX / 2 - half, *g0 = glow_[0] + MID, *g1 = glow_[1] + MID, *g2 = glow_[2] + MID;
+  const uint16_t *R = turned_.r, *G = turned_.g, *B = turned_.b;
+  uint16_t *o = line + CX - half;
+  auto pixel = [&](uint32_t d) {
+    const uint32_t p = *lut++;
+    const int r = p >> 16;
+    const int16_t *at = radius_[p & 1023];
+    const uint32_t s = d + g0[r - at[0]] + g1[r - at[1]] + g2[r - at[2]];
+    *o++ = R[s >> 20] | G[s >> 10 & 1023] | B[s & 1023];
+  };
+  for (int n = half; n--;) { pixel(d0); pixel(d1); }
+}
+
+void Screen::strip(int y0, int rows, uint16_t *out, int x0, int x1) const {
+  if (orbOnly(y0, rows, x0, x1)) {
+    for (int y = y0; y < y0 + rows; y++) orbLine(y, out + (y - y0) * (x1 - x0) - x0, x0, x1);
+    return;
+  }
   uint32_t acc[W];
+  const int wide = x1 - x0;
   for (int y = y0; y < y0 + rows; y++) {
-    uint16_t *line = out + (y - y0) * W;
+    uint16_t *line = out + (y - y0) * wide - x0;
     if (v_.menu.page) menuRow(y, line);
     else if (v_.mode == Mode::Setup) {
       memset(line, 0, W * 2);
       if (v_.codeSize) {
         const int m = 252 / (v_.codeSize + 6), side = m * (v_.codeSize + 6);
-        const int x0 = (W - side) / 2, yy = y - 24;
+        const int left = (W - side) / 2, yy = y - 24;
         if (yy >= 0 && yy < side)
           for (int x = 0; x < side; x++) {
             const int qx = x / m - 3, qy = yy / m - 3;
             const bool dark = qx >= 0 && qy >= 0 && qx < v_.codeSize && qy < v_.codeSize && v_.code[qy * v_.codeSize + qx];
-            line[x0 + x] = dark ? 0 : 0xFFFF;
+            line[left + x] = dark ? 0 : 0xFFFF;
           }
       }
     } else {
       memset(acc, 0, sizeof acc);
       orbRow(y, acc);
       if (ring_ > 0) ringRow(y, acc);
-      for (int x = 0; x < W; x++) {
+      for (int x = x0; x < x1; x++) {
         const uint32_t s = acc[x];
         if (!s) { line[x] = 0; continue; }
         const uint32_t dt = DITHER[(x & 1) | (y & 1) << 1];
-        uint32_t r = (s >> 20) + dt, g = (s >> 10 & 1023) + (dt >> 1), b = (s & 1023) + dt;
-        if (r > 255) r = 255;
-        if (g > 255) g = 255;
-        if (b > 255) b = 255;
-        line[x] = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | b >> 3);
+        line[x] = plain_.r[(s >> 20) + dt] | plain_.g[(s >> 10 & 1023) + (dt >> 1)] | plain_.b[(s & 1023) + dt];
       }
     }
     if (showsBattery() && y >= 32 && y < 44) {   // 22 x 12 with a tip, filled in the orb's own colour
       const int r = y - 32, fill = (v_.battery * 18 + 99) / 100;
-      Rgb c = v_.battery <= 15 && !v_.charging ? Rgb{255, 80, 60} : v_.full ? Rgb{60, 220, 140} : now_.c[0];
-      const float up = 90 + (v_.charging ? 50 * sinf(t_ * 3) : 0);        // breathes while it charges
+      Rgb c = v_.battery <= 15 && !v_.charging ? Rgb{255, 80, 60} : v_.full ? Rgb{60, 220, 140} : Rgb{(float)(int)now_.c[0].r, (float)(int)now_.c[0].g, (float)(int)now_.c[0].b};
+      const float up = 90 + (v_.charging ? breath(t_) : 0);
       auto put = [&](int x, float R, float G, float B) {
         auto k = [](float v) { return v < 0 ? 0u : v > 255 ? 255u : (uint32_t)v; };
-        line[batteryX_ + x] = (uint16_t)(k(R) >> 3 << 11 | k(G) >> 2 << 5 | k(B) >> 3);
+        if (batteryX_ + x >= x0 && batteryX_ + x < x1) line[batteryX_ + x] = (uint16_t)(k(R) >> 3 << 11 | k(G) >> 2 << 5 | k(B) >> 3);
       };
       for (int x = 0; x < 22; x++) {
         const bool edgeX = x == 0 || x == 21, edgeY = r == 0 || r == 11;
@@ -432,19 +545,19 @@ void Screen::strip(int y0, int rows, uint16_t *out) const {
       if (r >= 4 && r < 8) { put(22, 150, 150, 150); put(23, 150, 150, 150); }
     }
     if (v_.volume >= 0 && y >= 14 && y < 20)
-      for (int x = 0; x < 200; x++) line[84 + x] = x < v_.volume * 2 ? 0xFFFF : 0x39E7;
+      for (int x = x0 > 84 ? x0 - 84 : 0; x < 200 && 84 + x < x1; x++) line[84 + x] = x < v_.volume * 2 ? 0xFFFF : 0x39E7;
   }
   for (const Placed &p : text_) {
     const Glyph &g = *(const Glyph *)p.glyph;
     const int k = p.scale;
-    if (p.y >= y0 + rows || p.y + g.h * k <= y0) continue;
+    if (p.y >= y0 + rows || p.y + g.h * k <= y0 || p.x >= x1 || p.x + g.w * k <= x0) continue;
     const bool two = p.font == &FONT_HAN;       // 2 bits a pixel, others have 4
     const int stride = two ? (g.w + 3) / 4 : (g.w + 1) / 2;
     for (int r = 0; r < g.h * k; r++) {
       const int y = p.y + r;
       if (y < y0 || y >= y0 + rows || y < p.clip) continue;
       const uint8_t *b = p.font->bits + g.at + r / k * stride;
-      uint16_t *line = out + (y - y0) * W;
+      uint16_t *line = out + (y - y0) * wide - x0;
       for (int q = 0; q < g.w * k; q++) {
         const int c = q / k, x = p.x + q;
         int cov;
@@ -456,14 +569,15 @@ void Screen::strip(int y0, int rows, uint16_t *out) const {
           const float e = (at(u, v) * (1 - a) + at(u + 1, v) * a) * (1 - d) + (at(u, v + 1) * (1 - a) + at(u + 1, v + 1) * a) * d;
           cov = (int)fminf(15, fmaxf(0, (e - 7.5f) * 2 + 7.5f));
         } else cov = two ? (b[c >> 2] >> (c & 3) * 2 & 3) * 5 : c & 1 ? b[c >> 1] >> 4 : b[c >> 1] & 15;
-        if (!cov || x < 0 || x >= W) continue;
+        if (!cov || x < x0 || x >= x1) continue;
         const uint32_t a = cov * 17 * p.alpha / 255;           // white text over what is there
         const uint32_t o = line[x], R = o >> 11, G = o >> 5 & 63, B = o & 31;
         line[x] = (uint16_t)((R + (31 - R) * a / 255) << 11 | (G + (63 - G) * a / 255) << 5 | (B + (31 - B) * a / 255));
       }
     }
   }
-  for (int i = 0; i < rows * W; i++) out[i] = (uint16_t)(out[i] << 8 | out[i] >> 8);
+  uint32_t *two = (uint32_t *)(void *)out;      // an even number of columns, so two at a time
+  for (int i = rows * wide / 2; i--; two++) *two = (*two & 0x00FF00FF) << 8 | (*two >> 8 & 0x00FF00FF);
 }
 
 }  // namespace ui

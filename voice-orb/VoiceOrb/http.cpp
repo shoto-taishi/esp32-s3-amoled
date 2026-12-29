@@ -104,11 +104,13 @@ int Http::request(const char *method, const std::string &path, const std::string
                   size_t length, const Body &body, const Cancel &cancel, uint32_t timeoutMs) {
   cancel_ = cancel;
   timeout_ = timeoutMs;
+  struct Forget { size_t &n; ~Forget() { n = 0; } } forget{from_};
   for (int attempt = 0; attempt < 2; attempt++) {
     const bool reused = open_;
     if (cancelled() || !ready()) return 0;
     std::string h = std::string(method) + " " + path + " HTTP/1.1\r\nHost: " + t_.host() +
-                    "\r\nAuthorization: Bearer " + key + "\r\nX-Title: Voice Orb\r\n";
+                    (key.empty() ? "\r\nUser-Agent: VoiceOrb\r\n" : "\r\nAuthorization: Bearer " + key + "\r\nX-Title: Voice Orb\r\n");
+    if (from_) h += "Range: bytes=" + std::to_string(from_) + "-\r\n";
     if (body) h += "Content-Type: application/json\r\nContent-Length: " + std::to_string(length) + "\r\n";
     h += "\r\n";
     clean_ = false; done_ = false; gotReply_ = false;

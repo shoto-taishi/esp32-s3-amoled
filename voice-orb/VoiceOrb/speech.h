@@ -48,10 +48,12 @@ class Vad {
   State state() const { return state_; }
   void restart() { state_ = Waiting; score_ = quiet_ = voiced_ = 0; }   // keeps what it knows of the room
   float loud() const { return loud_; }          // level of the last block
+  bool hot() const { return hot_; }             // it was loud enough to be speech
  private:
-  static constexpr int START = 8, STOP = 60, LEAST = 18;    // blocks: 80 ms, 600 ms, 180 ms
+  static constexpr int START = 8, STOP = 50, LEAST = 18;    // blocks: 80 ms, 500 ms, 180 ms
   State state_ = Waiting;
   float floor_ = -1, loud_ = 0;
+  bool hot_ = false;
   int score_ = 0, quiet_ = 0, voiced_ = 0;
 };
 

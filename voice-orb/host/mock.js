@@ -10,6 +10,20 @@ const server = http.createServer(async (req, res) => {
   const body = Buffer.concat(parts);
   if (req.url === '/lives') { res.end(JSON.stringify(lives.map((l) => ({ ...l, types: l.types.filter((t) => t !== 'input_audio_buffer.append') })))); return; }
   if (req.url === '/log') { res.end(JSON.stringify(log)); return; }
+  if (req.url === '/echo') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify(req.headers)); }
+  // GitHub, for updates: files from the folder UPDATES. CUT breaks the line after that many bytes, the first time.
+  if (req.url.startsWith('/shoto-taishi/')) {
+    const file = process.env.UPDATES && require('path').join(process.env.UPDATES, require('path').basename(req.url));
+    console.log(`github ${req.url} ${req.headers.range || ''}`);
+    if (req.headers.authorization) return fail(res, 400, 'the key went to GitHub');
+    if (!file || !require('fs').existsSync(file)) return fail(res, 404, 'Not Found');
+    const all = require('fs').readFileSync(file), at = req.headers.range ? Number(req.headers.range.match(/bytes=(\d+)-/)[1]) : 0;
+    res.writeHead(at ? 206 : 200, { 'Content-Type': 'text/plain', 'Content-Length': all.length - at });
+    const cut = !at && all.length > 1e5 && Number(process.env.CUT);
+    if (cut) { for (let i = 0; i < cut; i += 4096) { res.write(all.subarray(i, i + 4096)); await sleep(20); } req.socket.destroy(); return; }
+    for (let i = at; i < all.length && !req.socket.destroyed; i += 4096) { res.write(all.subarray(i, i + 4096)); if (all.length > 1e5) await sleep(20); }   // the emulator's serial port cannot say stop
+    return res.end();
+  }
   if (req.headers.authorization !== 'Bearer sk-or-test' && req.headers.authorization !== 'Bearer sk-or-hk') return fail(res, 401, 'No auth credentials found');
   if (body.length !== Number(req.headers['content-length'] || 0)) return fail(res, 400, 'length');
   if (req.url === '/api/v1/key') { res.setHeader('Content-Type', 'application/json'); return res.end('{"data":{"label":"x"}}'); }
@@ -104,7 +118,7 @@ server.on('upgrade', (req, sock) => {
     const n = p.length / 2, rms = Math.sqrt(e / n), ms = n / 24; me.samples += n;
     if (rms > 1200) { loud += ms; quiet = 0; } else { quiet += ms; if (!talking) loud = 0; }
     if (!talking && loud >= 80) { talking = true; cancel(); say({ type: 'input_audio_buffer.speech_started' }); }
-    if (talking && quiet >= 500) { talking = false; loud = 0; say({ type: 'input_audio_buffer.speech_stopped' }); if (j && me.session.audio && me.session.audio.input.transcription) say({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'What the caller said' }); answer(); }
+    if (talking && quiet >= ((me.session.audio && me.session.audio.input.turn_detection.silence_duration_ms) || 500)) { talking = false; loud = 0; say({ type: 'input_audio_buffer.speech_stopped' }); if (j && me.session.audio && me.session.audio.input.transcription) say({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'What the caller said' }); answer(); }
   };
   let held = Buffer.alloc(0);
   sock.on('data', (d) => {
@@ -123,4 +137,4 @@ server.on('upgrade', (req, sock) => {
   sock.on('error', () => {}); sock.on('close', () => { active = false; });
   say({ type: 'session.created', session: { type: 'realtime' } });
 });
-server.listen(8099, () => console.log('up'));
+server.listen(Number(process.env.PORT) || 8099, () => console.log('up'));

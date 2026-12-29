@@ -64,3 +64,35 @@ inline std::vector<Net> bestFirst(const std::vector<Net> &known, const std::vect
   }
   return o;
 }
+
+// Puts the network that the user picked first. The others stay, for when it is out of reach.
+inline void preferNet(std::vector<Net> &order, const std::string &picked) {
+  for (size_t i = 1; i < order.size(); i++) if (order[i].ssid == picked) { const Net n = order[i]; order.erase(order.begin() + i); order.insert(order.begin(), n); return; }
+}
+
+// Why a network could not be joined.
+enum class WifiFail { None, Away, Password, Refused, NoAddress };
+inline WifiFail wifiFail(int reason) {          // from the reason codes of Espressif's Wi-Fi driver
+  switch (reason) {
+    case 201: return WifiFail::Away;
+    case 14: case 15: case 202: case 204: return WifiFail::Password;
+    default: return WifiFail::Refused;
+  }
+}
+inline const char *wifiShort(WifiFail f) {
+  return f == WifiFail::Password ? "Wrong password. Tap to fix" : f == WifiFail::Refused ? "It turned the orb away" : f == WifiFail::NoAddress ? "Joined, but gave no address" : "Not in reach";
+}
+// One clear sentence for the screen, about the problem that the user can do most about.
+inline std::string wifiProblem(const std::vector<std::pair<std::string, WifiFail>> &tried) {
+  const std::pair<std::string, WifiFail> *worst = nullptr;
+  auto weight = [](WifiFail f) { return f == WifiFail::Password ? 4 : f == WifiFail::NoAddress ? 3 : f == WifiFail::Refused ? 2 : f == WifiFail::Away ? 1 : 0; };
+  for (auto &t : tried) if (weight(t.second) && (!worst || weight(t.second) > weight(worst->second))) worst = &t;
+  if (!worst) return "";
+  const std::string n = "\"" + worst->first + "\"";
+  switch (worst->second) {
+    case WifiFail::Password: return "Wrong password for " + n + ".";
+    case WifiFail::NoAddress: return n + " let the orb in but gave it no address. Try restarting the router.";
+    case WifiFail::Refused: return n + " turned the orb away. Move closer, or restart the router.";
+    default: return tried.size() > 1 ? "None of your " + std::to_string(tried.size()) + " Wi-Fi networks is in reach." : "Can't find " + n + ". Is it on, in reach and 2.4 GHz?";
+  }
+}

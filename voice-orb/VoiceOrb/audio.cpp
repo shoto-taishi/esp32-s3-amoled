@@ -6,6 +6,7 @@
 #include <freertos/semphr.h>
 
 #include "board.h"
+#include "perf.h"
 #include "speech.h"
 
 namespace audio {
@@ -14,7 +15,9 @@ static constexpr gpio_num_t MCLK = GPIO_NUM_16, BCLK = GPIO_NUM_9, WS = GPIO_NUM
 static constexpr gpio_num_t TO_CODEC = GPIO_NUM_8, FROM_CODEC = GPIO_NUM_10;
 static constexpr int AMP = 46, RATE = 24000, BLOCK = 240;       // 10 ms
 static constexpr uint32_t RING = RATE * 40;
-static constexpr uint32_t HEAD_START = RATE * 15 / 100;                // buffered before the voice starts
+static constexpr uint32_t HEAD_START = RATE * 8 / 100;                 // buffered before the voice starts
+static constexpr uint32_t HEAD_AGAIN = RATE * 25 / 100;                // and after it ran dry, which shows a slow line
+static constexpr uint32_t UNTIL_HEARD = 80;                            // ms: the amplifier starts, and the codec's queue comes first
 static constexpr int BEEP = RATE * 15 / 100;
 
 static i2s_chan_handle_t tx, rx;
@@ -36,11 +39,13 @@ static uint32_t flowIn = 0, flowOut = 0;
 static bool flowing = false;
 static volatile uint32_t lastSound = 0;
 static volatile bool ampOn = false;
+static volatile uint32_t voiceAt = 0;
 
 // All under `lock`.
 static uint32_t turnNow = 0;
 static volatile uint32_t written = 0, played = 0;
 static bool ended = false, started = false;
+static uint32_t gather = HEAD_START;
 static std::deque<std::pair<uint32_t, std::string>> marks;
 static std::string caption;
 
@@ -117,7 +122,10 @@ static void micTask(void *) {
     const size_t n = down.run(mono, BLOCK, low);
     mic = loudness(mono, BLOCK, 1, 2500);
     xSemaphoreTake(recLock, portMAX_DELAY);
-    if (!sounding()) vad.run(mono, BLOCK);                       // never learn from our own voice
+    if (!sounding()) {                                           // never learn from our own voice
+      vad.run(mono, BLOCK);
+      if (vad.hot()) voiceAt = millis();
+    }
     if (recording && count + n <= MAX_SAMPLES) {
       memcpy(takes[take] + count, low, n * 2);
       count = count + n;
@@ -148,13 +156,13 @@ static void speakerTask(void *) {
     {
       Guard g;
       const uint32_t have = written - played;
-      if (!started && have && (ended || have >= HEAD_START)) started = true;
+      if (!started && have && (ended || have >= gather)) { started = true; perf::sounded(millis() + UNTIL_HEARD); }
       if (started && have) {
         n = min<uint32_t>(have, BLOCK);
         while (!marks.empty() && marks.front().first <= played) { caption = marks.front().second; marks.pop_front(); }
         for (uint32_t i = 0; i < n; i++) mono[i] = ring[(played + i) % RING];
         played += n;
-      } else if (started && !ended) started = false;            // ran dry: gather a little again
+      } else if (started && !ended) { started = false; gather = HEAD_AGAIN; }      // ran dry: gather more this time
     }
     if (!n && beep > 0) {
       int left = beep;
@@ -285,6 +293,7 @@ size_t streamed(int16_t *pcm, size_t n) {
   xSemaphoreGive(recLock);
   return n;
 }
+uint32_t lastVoice() { return voiceAt; }
 Ear ear() {
   const Vad::State s = vad.state();
   return s == Vad::Done ? Ear::Done : s == Vad::Talking ? Ear::Talking : Ear::Waiting;
@@ -314,6 +323,7 @@ void newTurn(uint32_t turn) {
   turnNow = turn;
   written = 0; played = 0;
   ended = started = false;
+  gather = HEAD_START;
   marks.clear();
   caption.clear();
 }

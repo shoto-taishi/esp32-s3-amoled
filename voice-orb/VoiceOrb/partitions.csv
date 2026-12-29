@@ -1,0 +1,10 @@
+# Two slots of 6 MB, so that a new version can be written while the old one runs. The Arduino IDE
+# uses this file by itself. "ffat" ends where it always did: the history and the copy of the
+# settings are counted back from its end, so they keep their place in the flash.
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xe000,   0x2000,
+app0,     app,  ota_0,    0x10000,  0x600000,
+app1,     app,  ota_1,    0x610000, 0x600000,
+ffat,     data, fat,      0xC10000, 0x3E0000,
+coredump, data, coredump, 0xFF0000, 0x10000,

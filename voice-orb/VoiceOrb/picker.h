@@ -7,10 +7,19 @@
 class Picker {
  public:
   enum Kind { LiveVoice, Chat, Voice, ChineseVoice, MODELS, Clock = MODELS, Keep, KINDS };
-  enum Page { Closed, Menu, List, Dial, Story };
-  enum Event { Nothing, Changed, SetTime, Clear };
+  enum Page { Closed, Menu, List, Dial, Story, Updates, Speed, Networks, Password };
+  enum Event { Nothing, Changed, SetTime, Clear, Look, Install, Join, Setup };     // Look: is there an update?
   struct Option { const char *name, *about, *model, *voice; bool sure; };   // sure: always offered
   static const std::vector<Option> &options(int kind);
+  struct {                                      // the caller keeps this up to date
+    std::string now, big, small, button;        // the update: in the menu, and on its page
+    float progress = -1;
+    bool ready = false, busy = false, installs = false;     // busy: the page stays; installs: what the button does
+    std::vector<ui::Menu::Line> speed;
+    struct Network { std::string name, about; bool chosen, locked; };       // locked: its password is missing or wrong
+    std::vector<Network> networks;              // the first is "Automatic"
+    std::string wifi, wifiFoot;
+  } facts;
 
   Page page() const { return page_; }
   bool isOpen() const { return page_ != Closed; }
@@ -18,11 +27,15 @@ class Picker {
   void openMenu(uint32_t ms) { go(Menu); used_ = ms; }
   void openStory(uint32_t ms) { go(Story); toEnd_ = true; used_ = ms; }      // starts at the newest
   void openDial(int h, int m) { go(Dial); down_ = false; hour_ = h; minute_ = m; }
+  void openUpdates(uint32_t ms) { go(Updates); used_ = ms; }
   void close() { go(Closed); }
 
   Event touch(bool down, float x, float y, uint32_t ms, Settings &s);       // Changed: the choice is in `s`
   void glide(float dt, float height, const Settings &s);    // each frame; height of the history text
   bool wantsDial() { const bool w = wantsDial_; wantsDial_ = false; return w; }
+  const std::string &network() const { return network_; }   // for Join and Setup; empty: automatic
+  bool held() const { return down_; }
+  void openNetworks(uint32_t ms) { go(Networks); used_ = ms; }
   int hour() const { return hour_; }
   int minute() const { return minute_; }
   uint32_t lastTouch() const { return used_; }
@@ -34,8 +47,16 @@ class Picker {
   std::vector<int> rows(int kind, const Settings &s) const;  // options on show
   float most(const Settings &s) const;
   void go(Page p) { page_ = p; scroll_ = speed_ = 0; pressed_ = -1; sure_ = toEnd_ = false; if (p != List) list_ = -1; }
-  void back() { go(page_ == Menu || page_ == Story ? Closed : Menu); }
+  void back() { go(page_ == Menu || page_ == Story ? Closed : page_ == Password ? Networks : Menu); }
   void turn(int button);
+  enum { UPDATES = KINDS, SPEED, WIFI, ROWS };  // more rows than the lists
+  int rowKind(int row) const {                  // an update that waits comes first, then the Wi-Fi
+    if (row == ROWS - 1) return SPEED;
+    if (facts.ready && !row) return UPDATES;
+    if (facts.ready) row--;
+    return !row ? (int)WIFI : row - 1;          // the row after the last list is UPDATES
+  }
+  std::string network_;
   int rowAt(float x, float y) const;
   Page page_ = Closed;
   bool down_ = false, dragging_ = false, sure_ = false, toEnd_ = false, wantsDial_ = false;

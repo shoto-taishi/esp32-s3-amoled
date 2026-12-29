@@ -9,9 +9,10 @@
 #include "../VoiceOrb/board.h"
 void useExternalMemoryForTls() {}
 static int ports = 0;
-static int portOf(OpenRouterLink *l) { static OpenRouterLink *o[2]; for (int i = 0; i < ports; i++) if (o[i] == l) return i + 1; o[ports++] = l; return ports; }
-static const char MARK[] = "\x01\xfe#HANGUP#\xfe\x01";   // see proxy.js
-static const char HELLO[] = "\x01\xfe#GREETS#\xfe\x01";
+static int portOf(OpenRouterLink *l) { if (l->host() != "openrouter.ai") return 1; static OpenRouterLink *o[2]; for (int i = 0; i < ports; i++) if (o[i] == l) return i + 1; o[ports++] = l; return ports; }
+// See proxy.js. Put together at run time, because a firmware file that travels as an update must not contain them.
+static const char *mark(const char *word) { static char b[2][13]; char *m = b[*word == 'G']; for (int i = 0; i < 6; i++) m[i + 3] = word[i]; m[0] = m[11] = 1; m[1] = m[10] = (char)0xFE; m[2] = m[9] = '#'; return m; }
+static const char *const MARK = mark("HANGUP"), *const HELLO = mark("GREETS");
 static struct { std::string in; bool open; QueueHandle_t q; } side[3];
 static void pump(int p, int ms) {
   char b[512]; size_t have = 0; uart_get_buffered_data_len((uart_port_t)p, &have);
@@ -96,7 +97,7 @@ bool __wrap__ZN5board10codecWriteEhh(uint8_t, uint8_t) { return true; }
 bool __wrap__ZN5board9codecReadEhRh(uint8_t, uint8_t &v) { v = 0; return true; }
 bool __wrap__ZN5board8hasTouchEv() { return true; }
 bool __wrap__ZN5board12powerClickedEv() {        // off mid-answer at 6 s, on at 12 s
-#if defined(FREE_TEST) || defined(TOUR_TEST)
+#if defined(FREE_TEST) || defined(TOUR_TEST) || defined(UPDATE_TEST) || defined(ROAM_TEST)
   return false;
 #endif
   static int n = 0; const uint32_t t = millis();
@@ -130,13 +131,19 @@ bool __wrap__ZN6portal4loadER8Settings(Settings &s) {
 // Script: ask, wait for the answer; ask, interrupt with a new question; tap to stop; swipe for volume.
 bool __wrap__ZN5board9readTouchERfS0_(float &x, float &y) {
   static const struct { uint32_t from, to; const char *what; float move, x = 180, y = 300, side = 0; } S[] = {
-#ifdef NAP_TEST
+#ifdef NO_WIFI_TEST
+      {30000, 30100, "tap: offline", 0},
+#elif defined(ROAM_TEST)
+      {16000, 16300, "swipe left: settings", 0, 260, 200, -160}, {17000, 17100, "tap: Wi-Fi", 0, 100, 110}, {21000, 21100, "tap: Cafe", 0, 100, 250}, {38000, 38100, "tap: Stranger", 0, 100, 320}, {40000, 40100, "tap: use my phone", 0, 180, 390},
+#elif defined(UPDATE_TEST)
+      {45000, 45300, "swipe left: settings", 0, 260, 200, -160}, {47000, 47100, "tap: first row", 0, 100, 110}, {49000, 49100, "tap: button", 0, 180, 390},
+#elif defined(NAP_TEST)
       {8000, 10000, "hold: question 1", 0}, {22000, 22500, "touch while dark: must be ignored", 0}, {28300, 30500, "hold: question right after waking", 0}, {33000, 33300, "swipe right: history", 0, 100, 200, 160},
 #elif defined(TOUR_TEST)
       {15000, 17500, "hold: question", 0}, {25000, 25300, "swipe right: history", 0, 100, 200, 160}, {28000, 28300, "swipe: back", 0, 100, 200, 160},
-      {29000, 29300, "swipe left: settings", 0, 260, 200, -160}, {30000, 30100, "tap: chat", 0, 100, 190}, {38000, 38100, "tap: 2nd model", 0, 100, 170},
-      {39000, 39100, "tap: clock", 0, 100, 400}, {40000, 40100, "tap: by hand", 0, 100, 170}, {41000, 41100, "tap: hour up", 0, 90, 110}, {42000, 42100, "tap: save", 0, 180, 390},
-      {43000, 43100, "tap: clock", 0, 100, 400}, {44000, 44100, "tap: Tokyo", 0, 100, 240}, {45000, 45100, "tap: hands-free", 0, 100, 110}, {52000, 52300, "swipe: back", 0, 100, 200, 160}, {53000, 53300, "swipe: back", 0, 100, 200, 160},
+      {29000, 29300, "swipe left: settings", 0, 260, 200, -160}, {30000, 30100, "tap: chat", 0, 100, 266}, {38000, 38100, "tap: 2nd model", 0, 100, 170},
+      {38500, 38800, "scroll", 250, 100, 420}, {39400, 39500, "tap: clock", 0, 100, 160}, {40000, 40100, "tap: by hand", 0, 100, 170}, {41000, 41100, "tap: hour up", 0, 90, 110}, {42000, 42100, "tap: save", 0, 180, 390},
+      {42500, 42800, "scroll", 250, 100, 420}, {43400, 43500, "tap: clock", 0, 100, 160}, {44000, 44100, "tap: Tokyo", 0, 100, 240}, {45000, 45100, "tap: hands-free", 0, 100, 186}, {52000, 52300, "swipe: back", 0, 100, 200, 160}, {53000, 53300, "swipe: back", 0, 100, 200, 160},
 #else
 #ifdef FREE_TEST
       {8000, 8100, "tap: start hands-free", 0}, {23000, 23100, "tap: stop the answer", 0}, {36500, 36600, "tap: end", 0}, {41000, 41100, "tap: start", 0}, {43000, 43100, "tap: end", 0}, {48500, 51200, "hold: question", 0}, {61000, 61100, "tap: start, then silence", 0}

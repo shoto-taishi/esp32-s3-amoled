@@ -1,5 +1,7 @@
 #include "net.h"
 
+#include "perf.h"
+
 #include <Arduino.h>
 #include <esp_crt_bundle.h>
 #include <esp_heap_caps.h>
@@ -26,7 +28,8 @@ bool OpenRouterLink::connect() {
   tls_ = esp_tls_init();
   if (!tls_) return false;
   const uint32_t t0 = millis();
-  const int r = esp_tls_conn_new_sync("openrouter.ai", 13, 443, &c, tls_);
+  const int r = esp_tls_conn_new_sync(host_, strlen(host_), 443, &c, tls_);
+  if (r == 1 && !strcmp(host_, "openrouter.ai")) perf::connectMs = millis() - t0;
   Serial.printf("tls: %s in %lu ms, free %u internal\n", r == 1 ? "connected" : "FAILED",
                 (unsigned long)(millis() - t0), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
   if (r == 1) return true;

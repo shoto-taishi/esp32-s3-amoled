@@ -13,9 +13,9 @@ enum class Mode { Idle, Waiting, Listening, Thinking, Speaking, Trouble, Setup }
 
 // The pages beside the orb.
 constexpr int MENU_TOP = 78, MENU_ROW = 76, LIST_ROW = 70, MENU_X = 18;
-constexpr int DIAL_UP = 84, DIAL_KEY = 78, DIAL_DOWN = 252, DIAL_SAVE = 348;
+constexpr int DIAL_UP = 84, DIAL_KEY = 78, DIAL_DOWN = 252, DIAL_SAVE = 348, INFO_LINE = 24;
 struct Menu {
-  enum Page { None, Settings, List, Dial, Story } page = None;
+  enum Page { None, Settings, List, Dial, Story, Info } page = None;
   struct Row { std::string name, small; bool checked, pressed; };
   std::string title, foot;
   std::vector<Row> rows;
@@ -25,6 +25,11 @@ struct Menu {
   struct Talk { const char *text; size_t size; std::string small; bool mine; };
   const std::vector<Talk> *story = nullptr;
   uint32_t version = 0;
+  // Info: either a table, or a few words with a button and perhaps a progress bar.
+  struct Line { std::string name, value; };
+  std::vector<Line> lines;
+  std::string big, button;
+  float progress = -1;          // 0..1
 };
 
 struct View {
@@ -50,7 +55,11 @@ class Screen {
   void begin(uint32_t *lut);
   void frame(const View &v, float dt);                  // once per frame
   int storyHeight() const { return storyHigh_; }
-  void strip(int y0, int rows, uint16_t *out) const;    // then every strip, bytes swapped for the panel
+  // Then for each strip of ROWS rows, once: does it differ from the last frame, and between which columns?
+  static constexpr int ROWS = 16;
+  bool damage(int strip, int &x0, int &x1);
+  void redraw() { fresh_ = false; }                     // the panel forgot everything
+  void strip(int y0, int rows, uint16_t *out, int x0 = 0, int x1 = W) const;     // bytes swapped for the panel
 
  private:
   struct Rgb { float r, g, b; };
@@ -71,13 +80,23 @@ class Screen {
   int storyHigh_ = 0;
   void menuRow(int y, uint16_t *line) const;
   void orbRow(int y, uint32_t *acc) const;
+  void infoText();
 
   uint32_t *lut_ = nullptr;
   Look now_;
   float t_ = 0, level_ = 0, fade_ = 1;
-  int16_t radius_[3][1024];
-  uint32_t glow_[3][1024];
-  float body_[1024], rim_[1024];
+  static constexpr int STRIPS = (H + ROWS - 1) / ROWS, RINGS = 1152, MID = 640;     // distances from a ring, in quarter pixels
+  void damageKeys();
+  bool fresh_ = false;
+  uint32_t key_[STRIPS] = {}, shown_[STRIPS] = {};      // what a strip holds besides the orb
+  int16_t half_[STRIPS] = {}, shownHalf_[STRIPS] = {};  // how far the orb reaches to each side
+  int16_t radius_[1024][4];                             // of the three rings, in each direction
+  uint32_t glow_[3][RINGS];
+  Rgb glowOf_[3] = {{-1, 0, 0}, {-1, 0, 0}, {-1, 0, 0}};
+  float body_[RINGS], rim_[RINGS], sin_[1024];
+  struct Channels { uint16_t r[784], g[784], b[784]; } plain_, turned_;     // a sum, clamped and in its place; turned: bytes swapped
+  bool orbOnly(int y0, int rows, int x0, int x1) const;
+  void orbLine(int y, uint16_t *line, int x0, int x1) const;
   void ringRow(int y, uint32_t *acc) const;
   float reach_ = 0, ring_ = 0, fill_ = 0;
   int batteryX_ = 0;

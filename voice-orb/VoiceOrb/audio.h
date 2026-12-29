@@ -18,6 +18,7 @@ float micLevel();                               // 0..1
 void startRecording(bool wait = false);
 enum class Ear { Waiting, Talking, Done };
 Ear ear();
+uint32_t lastVoice();                           // when somebody was last heard speaking, in millis()
 const int16_t *stopRecording(size_t &samples);  // 16 kHz mono; stays valid for one more recording
 size_t recorded();
 

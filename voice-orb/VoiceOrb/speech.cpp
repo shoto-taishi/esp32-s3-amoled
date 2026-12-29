@@ -191,12 +191,13 @@ Vad::State Vad::run(const int16_t *p, size_t n) {
   if (db < floor_) floor_ += (db - floor_) * .1f;
   else floor_ += state_ == Talking ? .004f : .02f;
   const float gate = floor_ + 10 > 34 ? floor_ + 10 : 34;     // 34 dB is a level of 50
+  hot_ = db > gate - 4;
   if (state_ == Waiting) {
     score_ += db > gate ? 1 : -1;
     if (score_ < 0) score_ = 0;
     if (score_ >= START) { state_ = Talking; quiet_ = 0; voiced_ = START; }
   } else if (state_ == Talking) {
-    if (db > gate - 4) { quiet_ = 0; voiced_++; }
+    if (hot_) { quiet_ = 0; voiced_++; }
     else if (++quiet_ >= STOP) {
       state_ = voiced_ >= LEAST ? Done : Waiting;             // a click or a cough is not a question
       score_ = 0;

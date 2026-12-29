@@ -46,7 +46,7 @@ static Charger<bool (*)(uint8_t, uint8_t &), bool (*)(uint8_t, uint8_t)> charger
 
 // ---- Display ---------------------------------------------------------------
 static spi_device_handle_t lcd = nullptr;
-static constexpr int BUFFERS = 3;
+static constexpr int BUFFERS = 4;
 static uint16_t *buffers[BUFFERS];
 struct Job { spi_transaction_t col, row, px; };
 static Job jobs[BUFFERS];
@@ -125,17 +125,17 @@ static void startPanel(bool reset = true) {
   delay(10);
 }
 
-uint16_t *stripBuffer() {
-  while (inFlight >= BUFFERS) finishOne();
-  return buffers[nextBuf];
+uint16_t *stripBuffer(int ahead) {
+  while (inFlight + ahead >= BUFFERS) finishOne();
+  return buffers[(nextBuf + ahead) % BUFFERS];
 }
 
-void sendStrip(int y, uint16_t *pixels) {
+void sendStrip(int y, uint16_t *pixels, int from, int to) {
   if (!lcd) return;
   Job &j = jobs[nextBuf];
   j = {};
   // V2's panel is wired 16 columns in.
-  const int x0 = rev == Revision::V2_CO5300 ? 16 : 0, x1 = x0 + W - 1, y1 = y + STRIP_ROWS - 1;
+  const int side = rev == Revision::V2_CO5300 ? 16 : 0, x0 = side + from, x1 = side + to - 1, y1 = y + STRIP_ROWS - 1;
   auto window = [](spi_transaction_t &t, uint8_t cmd, int a, int b) {
     t.cmd = 0x02;
     t.addr = (uint32_t)cmd << 8;
@@ -148,7 +148,7 @@ void sendStrip(int y, uint16_t *pixels) {
   j.px.cmd = 0x32;                  // memory write, pixels on four data lines
   j.px.addr = 0x2C00;
   j.px.flags = SPI_TRANS_MODE_QIO;
-  j.px.length = W * STRIP_ROWS * 16;
+  j.px.length = (to - from) * STRIP_ROWS * 16;
   j.px.tx_buffer = pixels;
   ESP_ERROR_CHECK(spi_device_queue_trans(lcd, &j.col, portMAX_DELAY));
   ESP_ERROR_CHECK(spi_device_queue_trans(lcd, &j.row, portMAX_DELAY));

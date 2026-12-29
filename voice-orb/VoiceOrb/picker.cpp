@@ -89,7 +89,7 @@ void Picker::mark(int kind, int option, bool works) {
 }
 
 float Picker::most(const Settings &s) const {
-  const float all = page_ == Menu ? KINDS * ui::MENU_ROW : page_ == List ? (rows(list_, s).size() + 0.7f) * ui::LIST_ROW : page_ == Story ? height_ : 0;
+  const float all = page_ == Menu ? ROWS * ui::MENU_ROW : page_ == List ? (rows(list_, s).size() + 0.7f) * ui::LIST_ROW : page_ == Networks ? (facts.networks.size() + 0.7f) * ui::LIST_ROW : page_ == Story ? height_ : 0;
   return fmaxf(0, all + 14 - (ui::H - ui::MENU_TOP));
 }
 
@@ -101,7 +101,9 @@ int Picker::rowAt(float x, float y) const {
     const int side = x < ui::W / 2 ? 0 : 2;
     return y < ui::DIAL_UP + ui::DIAL_KEY ? side : y >= ui::DIAL_DOWN ? side + 1 : -2;
   }
-  if (page_ == Story) return -2;
+  if (page_ == Password) return y >= ui::DIAL_SAVE ? 4 : -2;
+  if (page_ == Updates) return y >= ui::DIAL_SAVE && !facts.button.empty() ? 4 : -2;
+  if (page_ == Story || page_ == Speed) return -2;
   return (int)((y - ui::MENU_TOP + scroll_) / (page_ == Menu ? ui::MENU_ROW : ui::LIST_ROW));
 }
 
@@ -125,6 +127,7 @@ void Picker::glide(float dt, float height, const Settings &s) {
 
 Picker::Event Picker::touch(bool down, float x, float y, uint32_t ms, Settings &s) {
   if (!isOpen()) return Nothing;
+  if (page_ == Updates && facts.busy) { down_ = false; used_ = ms; return Nothing; }
   if (down) {
     used_ = ms;
     toEnd_ = false;
@@ -164,9 +167,24 @@ Picker::Event Picker::touch(bool down, float x, float y, uint32_t ms, Settings &
   speed_ = 0;
   if (row == -1) { back(); return Nothing; }
   if (row < 0) return Nothing;
+  if (page_ == Password) return row == 4 ? Setup : Nothing;
+  if (page_ == Networks) {
+    if (row >= (int)facts.networks.size()) return Nothing;
+    network_ = row ? facts.networks[row].name : "";
+    if (!facts.networks[row].locked) return Join;
+    go(Password);
+    return Nothing;
+  }
+  if (page_ == Updates) return row != 4 ? Nothing : facts.installs ? Install : Look;
   if (page_ == Dial) { if (row != 4) return Nothing; go(Menu); s.clock = "hand"; return SetTime; }
   if (page_ == Menu) {
-    if (row < KINDS) { go(List); list_ = row; }
+    if (row >= ROWS) return Nothing;
+    const int kind = rowKind(row);
+    if (kind == WIFI) { go(Networks); return Nothing; }
+    if (kind == UPDATES) { go(Updates); return facts.ready ? Nothing : Look; }
+    if (kind == SPEED) { go(Speed); return Nothing; }
+    go(List);
+    list_ = kind;
     return Nothing;
   }
   const std::vector<int> on = rows(list_, s);
@@ -197,10 +215,13 @@ void Picker::view(const Settings &s, const std::string &foot, ui::Menu &m) const
     case Menu:
       m.page = ui::Menu::Settings;
       m.title = "Settings";
-      for (int k = 0; k < KINDS; k++) {
+      for (int row = 0; row < ROWS; row++) {
+        const int k = rowKind(row);
+        if (k == WIFI) { m.rows.push_back({facts.wifi, "Wi-Fi", false, down_ && row == pressed_}); continue; }
+        if (k >= KINDS) { m.rows.push_back({k == KINDS ? facts.now : "How fast is it?", k == KINDS ? "Updates" : "Speed", facts.ready && k == KINDS, down_ && row == pressed_}); continue; }
         std::string now = (s.*PLACES[k].model).substr((s.*PLACES[k].model).find('/') + 1);     // typed on the setup page
         for (auto &o : LISTS[k]) if (chosen(k, o, s)) { now = o.name; break; }
-        m.rows.push_back({now, TITLES[k], false, down_ && k == pressed_});
+        m.rows.push_back({now, TITLES[k], false, down_ && row == pressed_});
       }
       return;
     case List: {
@@ -221,6 +242,33 @@ void Picker::view(const Settings &s, const std::string &foot, ui::Menu &m) const
       m.page = ui::Menu::Dial;
       m.title = "Set the time";
       m.hour = hour_; m.minute = minute_; m.key = down_ ? pressed_ : -1;
+      return;
+    case Networks: {
+      m.page = ui::Menu::List;
+      m.title = "Wi-Fi";
+      m.foot = facts.wifiFoot;
+      int i = 0;
+      for (auto &n : facts.networks) { m.rows.push_back({n.name, n.about, n.chosen, down_ && i == pressed_}); i++; }
+      return;
+    }
+    case Password:
+      m.page = ui::Menu::Info;
+      m.title = "Password";
+      m.big = network_;
+      m.foot = "The orb needs the password of this Wi-Fi. Tap below, then scan the code with your phone and type it there.";
+      m.button = "Use my phone";
+      m.key = down_ ? pressed_ : -1;
+      return;
+    case Updates:
+      m.page = ui::Menu::Info;
+      m.title = "Updates";
+      m.big = facts.big; m.foot = facts.small; m.button = facts.button; m.progress = facts.progress;
+      m.key = down_ ? pressed_ : -1;
+      return;
+    case Speed:
+      m.page = ui::Menu::Info;
+      m.title = "Speed";
+      m.lines = facts.speed;
       return;
     case Story:
       m.page = ui::Menu::Story;

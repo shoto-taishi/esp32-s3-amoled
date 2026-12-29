@@ -16,8 +16,8 @@ bool hasTouch();
 
 // Display. Strips are full width; buffers come from stripBuffer() and are sent by DMA.
 constexpr int STRIP_ROWS = 16;
-uint16_t *stripBuffer();            // waits for a free buffer
-void sendStrip(int y, uint16_t *pixels);
+uint16_t *stripBuffer(int ahead = 0);         // waits for a free buffer; 1: for the one after the next
+void sendStrip(int y, uint16_t *pixels, int x0 = 0, int x1 = 368);     // even columns
 void brightness(uint8_t level);
 void panelSleep();
 void panelWake();

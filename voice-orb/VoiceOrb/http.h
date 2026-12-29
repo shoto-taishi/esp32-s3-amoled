@@ -28,6 +28,7 @@ class Http {
   // Sends the request and reads the reply headers. Returns the status, or 0 on failure.
   int request(const char *method, const std::string &path, const std::string &key,
               size_t length, const Body &body, const Cancel &cancel, uint32_t timeoutMs);
+  void from(size_t at) { from_ = at; }          // the next request asks for the body from there on
   bool send(const void *data, size_t n);
   int read(void *buf, size_t n);                // >0 bytes, 0 end of body, -1 failed or cancelled
   std::string readAll(size_t limit);
@@ -47,6 +48,7 @@ class Http {
   Transport &t_;
   Cancel cancel_;
   bool open_ = false, clean_ = true, chunked_ = false, keep_ = false, done_ = true, gotReply_ = false;
+  size_t from_ = 0;
   long left_ = 0;                               // bytes left in body or chunk, -1 until closed
   int status_ = 0;
   uint32_t date_ = 0;
