@@ -10,11 +10,15 @@ const server = http.createServer(async (req, res) => {
   const body = Buffer.concat(parts);
   if (req.url === '/lives') { res.end(JSON.stringify(lives.map((l) => ({ ...l, types: l.types.filter((t) => t !== 'input_audio_buffer.append') })))); return; }
   if (req.url === '/log') { res.end(JSON.stringify(log)); return; }
-  if (req.headers.authorization !== 'Bearer sk-or-test') return fail(res, 401, 'No auth credentials found');
+  if (req.headers.authorization !== 'Bearer sk-or-test' && req.headers.authorization !== 'Bearer sk-or-hk') return fail(res, 401, 'No auth credentials found');
   if (body.length !== Number(req.headers['content-length'] || 0)) return fail(res, 400, 'length');
   if (req.url === '/api/v1/key') { res.setHeader('Content-Type', 'application/json'); return res.end('{"data":{"label":"x"}}'); }
   let j; try { j = JSON.parse(body); } catch (e) { return fail(res, 400, 'bad json ' + e.message); }
+  // From Hong Kong: whatever OpenAI, Google and Anthropic make is closed.
+  const closed = (m) => (process.env.HK || String(req.headers.authorization).endsWith('hk')) && /^(openai|google|anthropic)\//.test(m);
+  if (j.models) { if (j.models.length > 3 || new Set(j.models).size !== j.models.length) return fail(res, 400, 'models'); j.model = j.models.find((m) => !closed(m) && m !== 'none/none' && !(process.env.STRICT)) || j.models[0]; if (process.env.STRICT && j.models.some(closed)) return fail(res, 403, 'This model is not available in your region.'); }
   log.push({ url: req.url, port: req.socket.remotePort, model: j.model, voice: j.voice, input: j.input, instructions: j.instructions });
+  if (closed(j.model)) return fail(res, 403, 'This model is not available in your region.');
   if (req.url === '/api/v1/audio/transcriptions') {
     if (j.model === 'gone/asr') return fail(res, 404, 'No endpoints found');
     const w = Buffer.from(j.input_audio.data, 'base64');
@@ -25,6 +29,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.url === '/api/v1/chat/completions') {
     if (j.model === 'none/none') return fail(res, 404, 'No endpoints found for none/none.');
+    if (!j.stream && j.max_tokens === 16) { res.setHeader('Content-Type', 'application/json'); return res.end('{"choices":[{"message":{"content":"OK"}}]}'); }
     if (!j.provider || j.provider.sort !== 'latency') return fail(res, 400, 'sort');
     if (!j.stream || j.messages[0].role !== 'system') return fail(res, 400, 'shape');
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -32,7 +37,7 @@ const server = http.createServer(async (req, res) => {
     const last = j.messages[j.messages.length - 1].content;
     if (last === 'midfail') { res.write('data: {"error":{"code":502,"message":"Provider disconnected"},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}\n\n'); return res.end('data: [DONE]\n\n'); }
     if (last === 'slow') { for (let i = 0; i < 50; i++) { res.write(`data: {"choices":[{"delta":{"content":"word "}}]}\n\n`); await sleep(100); } return res.end(); }
-    if (!j.messages[0].content.includes('Hong Kong Cantonese')) return fail(res, 400, 'no language rule');
+    if (j.messages[0].role === 'system' && !j.messages[0].content.includes('Hong Kong Cantonese')) return fail(res, 400, 'no language rule');
     const canto = process.env.CANTO && '梗係可以啦！你想去邊度食嘢呀？我諗住去旺角食雲吞麵，之後再飲杯凍檸茶，你話好唔好？𨋢門口等啦。';
     const text = canto || `You said: "${last}" (${j.messages.length}). That is 3.5 times nicer than **expected**, naïve café! Ünïcode 日本語 too.\nBye.`;
     const all = Buffer.from([...text.match(/.{1,5}/gsu)].map((t) => 'data: ' + JSON.stringify({ choices: [{ delta: { content: t } }] }) + '\r\n\r\n').join('') + 'data: [DONE]\n\n');
@@ -60,6 +65,7 @@ server.on('upgrade', (req, sock) => {
   const refuse = (code, message) => { const b = JSON.stringify({ error: { code, message } }); sock.end(`HTTP/1.1 ${code} No\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(b)}\r\n\r\n${b}`); };
   if (u.pathname !== '/api/alpha/realtime' || req.headers.authorization !== 'Bearer sk-or-test' || req.headers['sec-websocket-version'] !== '13' || Buffer.from(req.headers['sec-websocket-key'], 'base64').length !== 16) return refuse(400, 'bad upgrade');
   if (model === 'gone/live' || process.env.NOLIVE) return refuse(403, 'Realtime is not enabled for this key.');
+  if (process.env.HK && /^(openai|google)/.test(model)) return refuse(403, 'This model is not available in your region.');
   if (model === 'poor/live') return refuse(402, 'x');
   sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64') + '\r\n\r\n');
   const me = { model, types: [], samples: 0, session: null, truncate: null, pongs: 0 }; lives.push(me);

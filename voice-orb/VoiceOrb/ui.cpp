@@ -2,6 +2,7 @@
 #include "ui.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "font_han.h"
@@ -86,10 +87,8 @@ Screen::Look Screen::look(Mode m) {
   }
 }
 
-int Screen::layout(const std::string &s, const Font &f, int top, int maxLines, uint8_t alpha, bool draw, int step) {
-  struct Line { size_t a, b; int w; };
-  std::vector<Line> lines;
-  constexpr int MAXW = W - 36;
+std::vector<Screen::Wrapped> Screen::wrap(const std::string &s, const Font &f, int most) {
+  std::vector<Wrapped> lines;
   size_t start = 0, i = 0, brk = 0, next = 0;   // a line may end at brk, and the one after starts at next
   uint32_t before = 0;
   int w = 0, brkW = 0;
@@ -103,7 +102,7 @@ int Screen::layout(const std::string &s, const Font &f, int top, int maxLines, u
     else if (at > start && before != ' ' && (wide(c) || wide(before)) && !noStart(c) && !noEnd(before)) { brk = next = at; brkW = w; }
     before = c;
     const int adv = g ? g->advance : 0;
-    if (w + adv > MAXW && at > start) {
+    if (w + adv > most && at > start) {
       if (brk > start) { lines.push_back({start, brk, brkW}); i = next; }
       else { lines.push_back({start, at, w}); i = at; }
       start = i; w = 0; brk = 0; before = 0;
@@ -112,6 +111,11 @@ int Screen::layout(const std::string &s, const Font &f, int top, int maxLines, u
     w += adv;
   }
   if (start < s.size()) lines.push_back({start, s.size(), w});
+  return lines;
+}
+
+int Screen::layout(const std::string &s, const Font &f, int top, int maxLines, uint8_t alpha, bool draw, int step) {
+  const std::vector<Wrapped> lines = wrap(s, f, W - 36);
   if (!step) step = f.line;
   if (!draw) return (int)lines.size();
   int y = top + f.ascent;
@@ -143,7 +147,7 @@ void Screen::frame(const View &v, float dt) {
   t_ += dt * now_.speed;
 
   // Three wobbling rings; each has its own shape, and loudness pushes them apart.
-  if (v.mode != Mode::Setup) {
+  if (v.mode != Mode::Setup && !v.menu.page) {
     float top = 0;
     for (int l = 0; l < 3; l++) {
       const float ph = l * 2.1f, amp = now_.wobble + level_ * now_.react * .45f;
@@ -172,8 +176,10 @@ void Screen::frame(const View &v, float dt) {
   fill_ += (v.battery / 100.0f - fill_) * (1 - expf(-dt * 2));
   if (v.battery / 100.0f - fill_ < .01f && v.battery >= 100) fill_ = 1;
   text_.clear();
+  if (v.menu.page) menuText();
   const uint8_t alpha = (uint8_t)(fade_ * 255);
-  if (v.mode == Mode::Setup) {
+  if (v.menu.page) {}
+  else if (v.mode == Mode::Setup) {
     layout(v.caption, FONT_BIG, 296, 3, alpha, true);
   } else if (!v.caption.empty() && canDraw(v.caption)) {
     const int n = layout(v.caption, FONT_BIG, 0, 99, 0, false);
@@ -181,10 +187,11 @@ void Screen::frame(const View &v, float dt) {
     else if (hasWide(v.caption)) layout(v.caption, FONT_BIG, 306, 4, alpha, true, 29);   // Chinese has one size
     else layout(v.caption, FONT_SMALL, 306, 4, alpha, true);
   }
-  if (!v.note.empty()) {
+  if (!v.note.empty() && !v.menu.page) {
     const int n = layout(v.note, FONT_SMALL, 0, 99, 0, false);
     layout(v.note, FONT_SMALL, 438 - n * FONT_SMALL.line, 3, 150, true);
   }
+  if (!v.time.empty() && !v.menu.page && v.mode != Mode::Setup) left(v.time, FONT_SMALL, 46, 44, W, 170, 0);
   if (showsBattery()) {                         // clear of the rounded corner and the volume bar
     const std::string s = std::to_string(v.battery) + "%";
     int w = 0;
@@ -196,6 +203,135 @@ void Screen::frame(const View &v, float dt) {
       batteryX_ += g->advance;
     }
     batteryX_ += -w - 31 - (v.charging ? 13 : 0);                       // the little battery goes left of the number
+  }
+}
+
+int Screen::width(const std::string &s, const Font &f) {
+  int w = 0;
+  for (size_t i = 0; i < s.size();) { const Font *from; if (const Glyph *g = find(f, decode(s, i), from)) w += g->advance; }
+  return w;
+}
+
+void Screen::left(const std::string &s, const Font &f, int x, int baseline, int right, uint8_t alpha, int clip) {
+  std::string t = s;
+  while (x + width(t, f) > right && t.size() > 4) t = t.substr(0, t.size() - 4) + "...";
+  for (size_t i = 0; i < t.size();) {
+    const Font *from;
+    const Glyph *g = find(f, decode(t, i), from);
+    if (!g) continue;
+    if (g->w) text_.push_back({x + g->x, baseline + g->y, from, g, alpha, (int16_t)clip});
+    x += g->advance;
+  }
+}
+
+static constexpr int STEP = 29;                 // of a line of history
+void Screen::storyText() {
+  const Menu &m = v_.menu;
+  if (m.story && m.version != saidVersion_) {
+    saidVersion_ = m.version;
+    said_.clear();
+    int y = 6;
+    for (auto &r : *m.story) {
+      said_.push_back({r.small.data(), r.small.size(), y + 18, true, r.mine});
+      y += 26;
+      for (auto &l : wrap(std::string(r.text, r.size), FONT_BIG, W - 62)) { said_.push_back({r.text + l.a, l.b - l.a, y + 21, false, r.mine}); y += STEP; }
+      y += 16;
+    }
+    storyHigh_ = y;
+  }
+  if (!m.story || m.story->empty()) {
+    storyHigh_ = 0;
+    left("Nothing here yet", FONT_BIG, 34, MENU_TOP + 34, W, 200, 0); left("Your chats will show up here.", FONT_SMALL, 34, MENU_TOP + 62, W, 150, 0); return; }
+  const int top = MENU_TOP - (int)m.scroll;
+  for (auto &l : said_) if (top + l.y > MENU_TOP - 10 && top + l.y < H + 30) left(std::string(l.text, l.size), l.small ? FONT_SMALL : FONT_BIG, 34, top + l.y, W, l.small ? 140 : l.mine ? 190 : 255, MENU_TOP);
+}
+
+void Screen::menuText() {
+  const Menu &m = v_.menu;
+  left(m.title, FONT_BIG, 60, 60, W - 130, 255, 0);
+  if (m.page == Menu::Story) { storyText(); return; }
+  if (m.page == Menu::Dial) {
+    auto middle = [&](const std::string &s, const Font &f, int x, int y, int scale) {
+      const size_t from = text_.size();
+      int at = x - width(s, f) * scale / 2;
+      for (size_t i = 0; i < s.size();) {
+        const Font *in;
+        const Glyph *g = find(f, decode(s, i), in);
+        if (!g) continue;
+        if (g->w) text_.push_back({at + g->x * scale, y + g->y * scale, in, g, 255, 0, (uint8_t)scale});
+        at += g->advance * scale;
+      }
+      (void)from;
+    };
+    char b[8];
+    snprintf(b, sizeof b, "%02d", m.hour); middle(b, FONT_BIG, W / 4 + 8, 226, 3);
+    snprintf(b, sizeof b, "%02d", m.minute); middle(b, FONT_BIG, W * 3 / 4 - 8, 226, 3);
+    middle(":", FONT_BIG, W / 2, 222, 3);
+    middle("Save", FONT_BIG, W / 2, DIAL_SAVE + 49, 1);
+    return;
+  }
+  const bool list = m.page == Menu::List;
+  const int pitch = list ? LIST_ROW : MENU_ROW;
+  int y = MENU_TOP - (int)m.scroll;
+  for (auto &r : m.rows) {
+    if (y > -pitch && y < H) {
+      if (list) {
+        left(r.name, FONT_BIG, MENU_X + 18, y + (r.small.empty() ? 39 : 28), W - 62, 255, MENU_TOP);
+        left(r.small, FONT_SMALL, MENU_X + 18, y + 51, W - 30, 150, MENU_TOP);
+      } else { left(r.small, FONT_SMALL, MENU_X + 18, y + 25, W - 62, 150, MENU_TOP); left(r.name, FONT_BIG, MENU_X + 18, y + 53, W - 66, 255, MENU_TOP); }
+    }
+    y += pitch;
+  }
+  if (!m.foot.empty()) left(m.foot, FONT_SMALL, MENU_X + 18, y + 26, W - 24, 150, MENU_TOP);
+}
+
+static uint16_t rgb(int r, int g, int b) { return (uint16_t)(r >> 3 << 11 | g >> 2 << 5 | b >> 3); }
+
+void Screen::menuRow(int y, uint16_t *line) const {
+  const Menu &m = v_.menu;
+  memset(line, 0, W * 2);
+  auto chevron = [&](int cx, int cy, int way) {           // way: 1 down, -1 up
+    const int d = (cy - y) * way;
+    if (d < -4 || d > 4) return;
+    for (int s : {-1, 1}) for (int k = 0; k < 3; k++) line[cx + s * (d + 5) + k - 1] = rgb(63, 208, 176);
+  };
+  constexpr int R = 16;
+  auto box = [&](int x0, int x1, int r, int high, uint16_t fill) {      // row r of a rounded box
+    if (r < 0 || r >= high) return;
+    const int e = r < R ? R - r : r >= high - R ? r - (high - R) + 1 : 0;
+    const int in = e ? R - (int)sqrtf((float)(R * R - e * e)) : 0;
+    for (int x = x0 + in; x < x1 - in; x++) line[x] = fill;
+  };
+  const uint16_t plain = rgb(18, 22, 34), lit = rgb(24, 74, 70), pick = rgb(14, 44, 44);
+  if (m.page == Menu::List || m.page == Menu::Dial) chevron(38, 52, -1);
+  else for (int s : {-1, 1}) { const int d = (y - 52) * s; if (d >= 0 && d <= 8) for (int k = 0; k < 3; k++) line[(m.page == Menu::Settings ? 34 + d : 42 - d) + k] = rgb(63, 208, 176); }   // towards the orb
+  if (y < MENU_TOP) return;
+  if (m.page == Menu::Dial) {
+    for (int c = 0; c < 2; c++) {
+      const int x0 = c ? W / 2 + 8 : 28, x1 = c ? W - 28 : W / 2 - 8, cx = (x0 + x1) / 2;
+      box(x0, x1, y - DIAL_UP, DIAL_KEY, m.key == c * 2 ? lit : plain);
+      box(x0, x1, y - DIAL_DOWN, DIAL_KEY, m.key == c * 2 + 1 ? lit : plain);
+      chevron(cx, DIAL_UP + DIAL_KEY / 2, -1);
+      chevron(cx, DIAL_DOWN + DIAL_KEY / 2, 1);
+    }
+    box(60, W - 60, y - DIAL_SAVE - 8, 66, m.key == 4 ? lit : rgb(18, 92, 80));
+    return;
+  }
+  if (m.page == Menu::Story) {                  // a bar beside the user's own words
+    const int at = y - MENU_TOP + (int)m.scroll;
+    for (auto &l : said_) if (l.mine && at >= l.y - (l.small ? 14 : 24) && at < l.y + (l.small ? 12 : 6)) { for (int x = 20; x < 23; x++) line[x] = rgb(63, 208, 176); break; }
+    return;
+  }
+  const bool list = m.page == Menu::List;
+  const int pitch = list ? LIST_ROW : MENU_ROW, at = y - MENU_TOP + (int)m.scroll;
+  const int n = at / pitch, r = at % pitch, high = pitch - 6;
+  if (n >= (int)m.rows.size() || r >= high) return;
+  const Menu::Row &row = m.rows[n];
+  box(MENU_X, W - MENU_X, r, high, row.pressed ? lit : row.checked ? pick : plain);
+  if (!list) chevron(W - MENU_X - 26, y - r + high / 2, 1);
+  else if (row.checked) {
+    const int d = r - 22;
+    if (d > -6 && d < 6) { const int h = (int)sqrtf(36.0f - d * d); for (int x = -h; x <= h; x++) line[W - MENU_X - 26 + x] = rgb(63, 208, 176); }
   }
 }
 
@@ -249,7 +385,8 @@ void Screen::strip(int y0, int rows, uint16_t *out) const {
   uint32_t acc[W];
   for (int y = y0; y < y0 + rows; y++) {
     uint16_t *line = out + (y - y0) * W;
-    if (v_.mode == Mode::Setup) {
+    if (v_.menu.page) menuRow(y, line);
+    else if (v_.mode == Mode::Setup) {
       memset(line, 0, W * 2);
       if (v_.codeSize) {
         const int m = 252 / (v_.codeSize + 6), side = m * (v_.codeSize + 6);
@@ -299,16 +436,26 @@ void Screen::strip(int y0, int rows, uint16_t *out) const {
   }
   for (const Placed &p : text_) {
     const Glyph &g = *(const Glyph *)p.glyph;
-    if (p.y >= y0 + rows || p.y + g.h <= y0) continue;
+    const int k = p.scale;
+    if (p.y >= y0 + rows || p.y + g.h * k <= y0) continue;
     const bool two = p.font == &FONT_HAN;       // 2 bits a pixel, others have 4
     const int stride = two ? (g.w + 3) / 4 : (g.w + 1) / 2;
-    for (int r = 0; r < g.h; r++) {
+    for (int r = 0; r < g.h * k; r++) {
       const int y = p.y + r;
-      if (y < y0 || y >= y0 + rows) continue;
-      const uint8_t *b = p.font->bits + g.at + r * stride;
+      if (y < y0 || y >= y0 + rows || y < p.clip) continue;
+      const uint8_t *b = p.font->bits + g.at + r / k * stride;
       uint16_t *line = out + (y - y0) * W;
-      for (int c = 0; c < g.w; c++) {
-        const int x = p.x + c, cov = two ? (b[c >> 2] >> (c & 3) * 2 & 3) * 5 : c & 1 ? b[c >> 1] >> 4 : b[c >> 1] & 15;
+      for (int q = 0; q < g.w * k; q++) {
+        const int c = q / k, x = p.x + q;
+        int cov;
+        if (k > 1) {                            // the big digits of the dial: smooth between the pixels
+          auto at = [&](int u, int v) { return u < 0 || v < 0 || u >= g.w || v >= g.h ? 0 : u & 1 ? p.font->bits[g.at + v * stride + (u >> 1)] >> 4 : p.font->bits[g.at + v * stride + (u >> 1)] & 15; };
+          const float fx = (q + .5f) / k - .5f, fy = (r + .5f) / k - .5f;
+          const int u = (int)floorf(fx), v = (int)floorf(fy);
+          const float a = fx - u, d = fy - v;
+          const float e = (at(u, v) * (1 - a) + at(u + 1, v) * a) * (1 - d) + (at(u, v + 1) * (1 - a) + at(u + 1, v + 1) * a) * d;
+          cov = (int)fminf(15, fmaxf(0, (e - 7.5f) * 2 + 7.5f));
+        } else cov = two ? (b[c >> 2] >> (c & 3) * 2 & 3) * 5 : c & 1 ? b[c >> 1] >> 4 : b[c >> 1] & 15;
         if (!cov || x < 0 || x >= W) continue;
         const uint32_t a = cov * 17 * p.alpha / 255;           // white text over what is there
         const uint32_t o = line[x], R = o >> 11, G = o >> 5 & 63, B = o & 31;

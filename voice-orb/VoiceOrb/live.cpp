@@ -7,6 +7,8 @@
 
 static bool starts(const std::string &s, const char *p) { return s.compare(0, strlen(p), p) == 0; }
 
+bool Live::hears(const Settings &s) { return starts(s.live, "elevenlabs/") || starts(s.live, "google/") || starts(s.live, "x-ai/") || starts(s.live, "meta/"); }
+
 int Live::open(const Settings &s, const History &past, bool connected, bool bare, const Cancel &c) {
   answered = false; dollars = 0; item_.clear(); lastError_.clear();
   const int st = ws_.open("/api/alpha/realtime?model=" + s.live, s.key, connected, c);
@@ -18,12 +20,11 @@ int Live::open(const Settings &s, const History &past, bool connected, bool bare
   }
   std::string b = "{\"type\":\"session.update\",\"session\":{\"type\":\"realtime\",\"instructions\":" + quoted(about);
   if (!bare) {
-    const std::string voice = !s.liveVoice.empty() ? s.liveVoice : starts(s.live, "openai/") ? "marin" : "";
+    const std::string voice = !s.liveVoice.empty() ? s.liveVoice : starts(s.live, "openai/") ? "marin" : s.live == "microsoft/realtime-flash-1" ? "en-US-AvaNeural" : "";
     // Only some companies write down what the caller said, and the others refuse the question.
-    const bool notes = starts(s.live, "elevenlabs/") || starts(s.live, "google/") || starts(s.live, "x-ai/") || starts(s.live, "meta/");
     b += ",\"output_modalities\":[\"audio\"],\"audio\":{\"input\":{\"format\":{\"type\":\"audio/pcm\",\"rate\":24000},"
          "\"turn_detection\":{\"type\":\"server_vad\"}";
-    if (notes) b += ",\"transcription\":{}";
+    if (hears(s)) b += ",\"transcription\":{}";
     b += "},\"output\":{\"format\":{\"type\":\"audio/pcm\",\"rate\":24000}";
     if (!voice.empty()) b += ",\"voice\":" + quoted(voice);
     b += "}}";
@@ -33,6 +34,12 @@ int Live::open(const Settings &s, const History &past, bool connected, bool bare
   if (ws_.send(b)) return 101;
   ws_.close();
   return 0;
+}
+
+int Live::check(const Settings &s, const std::string &model, bool connected, const Cancel &c) {
+  const int st = ws_.open("/api/alpha/realtime?model=" + model, s.key, connected, c);
+  ws_.close();
+  return st;
 }
 
 bool Live::sound(const int16_t *pcm, size_t n) {

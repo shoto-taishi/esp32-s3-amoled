@@ -1,5 +1,7 @@
 #include "http.h"
 
+#include "clock.h"
+
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -85,6 +87,7 @@ bool Http::headers() {
       l.resize(c);
       if (!strcasecmp(l.c_str(), "content-length")) left_ = atol(v.c_str());
       else if (!strcasecmp(l.c_str(), "transfer-encoding")) chunked_ = strcasestr(v.c_str(), "chunked");
+      else if (!strcasecmp(l.c_str(), "date")) date_ = httpDate(v);
       else if (!strcasecmp(l.c_str(), "content-type")) type_ = v;
       else if (!strcasecmp(l.c_str(), "connection") && strcasestr(v.c_str(), "close")) keep_ = false;
     }

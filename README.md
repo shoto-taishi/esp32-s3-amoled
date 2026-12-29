@@ -11,5 +11,5 @@ and a ready-made `.bin` file. Only one firmware fits on the board at a time.
 ## Keep out of this repository
 
 Wi-Fi passwords and the OpenRouter key are entered on the board's setup page and are
-not in the source. A full backup of the board's flash contains them, so never commit
+not in the source. A full backup of the board's flash contains them and the chat history, so never commit
 one. `.gitignore` blocks every `.bin` except the three firmware files built here.

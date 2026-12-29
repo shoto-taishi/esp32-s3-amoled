@@ -6,6 +6,7 @@
 #include "../VoiceOrb/net.h"
 #include "../VoiceOrb/openrouter.h"
 #include "../VoiceOrb/portal.h"
+#include "../VoiceOrb/board.h"
 void useExternalMemoryForTls() {}
 static int ports = 0;
 static int portOf(OpenRouterLink *l) { static OpenRouterLink *o[2]; for (int i = 0; i < ports; i++) if (o[i] == l) return i + 1; o[ports++] = l; return ports; }
@@ -49,7 +50,20 @@ static uint32_t heardSamples = 0;
 extern "C" {
 esp_err_t __wrap_i2s_new_channel(const i2s_chan_config_t *, i2s_chan_handle_t *, i2s_chan_handle_t *) { return ESP_OK; }
 esp_err_t __wrap_i2s_channel_init_std_mode(i2s_chan_handle_t, const i2s_std_config_t *) { return ESP_OK; }
-esp_err_t __wrap_i2s_channel_enable(i2s_chan_handle_t) { return ESP_OK; }
+static volatile bool i2sOn = false;
+esp_err_t __wrap_i2s_channel_enable(i2s_chan_handle_t) { i2sOn = true; return ESP_OK; }
+esp_err_t __wrap_i2s_channel_disable(i2s_chan_handle_t) { i2sOn = false; return ESP_OK; }
+static int naps = 0;
+esp_err_t __wrap_esp_light_sleep_start() { naps++; if (i2sOn) Serial.println("[emu] BAD: nap with sound on"); vTaskDelay(pdMS_TO_TICKS(250)); return ESP_OK; }
+void __wrap__ZN5board8powerOffEv() { Serial.printf("[emu] POWER OFF at %lu\n", (unsigned long)millis()); }
+Charge __real__ZN5board9readPowerEv();
+Charge __wrap__ZN5board9readPowerEv() {
+#ifdef NAP_TEST
+  Charge c; const uint32_t t = millis(); c.ok = c.battery = true; c.percent = 60; c.millivolts = 3900; c.usb = t > 45000 && t < 52000; c.state = c.usb ? Charge::Charging : Charge::Off; return c;
+#else
+  return __real__ZN5board9readPowerEv();
+#endif
+}
 static bool amp = false;                        // follows pin 46
 void __real_digitalWrite(uint8_t, uint8_t);
 void __wrap_digitalWrite(uint8_t p, uint8_t v) { if (p == 46) amp = v; __real_digitalWrite(p, v); }
@@ -82,10 +96,15 @@ bool __wrap__ZN5board10codecWriteEhh(uint8_t, uint8_t) { return true; }
 bool __wrap__ZN5board9codecReadEhRh(uint8_t, uint8_t &v) { v = 0; return true; }
 bool __wrap__ZN5board8hasTouchEv() { return true; }
 bool __wrap__ZN5board12powerClickedEv() {        // off mid-answer at 6 s, on at 12 s
-#ifdef FREE_TEST
+#if defined(FREE_TEST) || defined(TOUR_TEST)
   return false;
 #endif
   static int n = 0; const uint32_t t = millis();
+#ifdef NAP_TEST
+  static const uint32_t P[] = {20000, 28000, 40000, 60000, 64000};
+  if (n < 5 && t > P[n]) { n++; Serial.printf("[emu] %lu PWR, %d naps so far\n", (unsigned long)t, naps); return true; }
+  return false;
+#endif
   if ((n == 0 && t > 6000) || (n == 1 && t > 12000)) { n++; Serial.printf("[emu] PWR\n"); return true; }
   return false;
 }
@@ -99,6 +118,9 @@ bool __wrap__ZN6portal4loadER8Settings(Settings &s) {
   return true;
 #endif
   s.ssid = "emu"; s.key = "sk-or-test"; s.speak = "hexgrad/kokoro-82m"; s.voice = "af_heart";
+#ifdef ROAM_TEST
+  s.ssid = "Home net"; s.pass = "p1"; s.nets = "Cafe\tp3\nHotel\tp2\n";
+#endif
 #ifdef LIVE_GONE
   s.live = "gone/live";
 #elif defined(LIVE_DROP)
@@ -107,12 +129,21 @@ bool __wrap__ZN6portal4loadER8Settings(Settings &s) {
   return true; }
 // Script: ask, wait for the answer; ask, interrupt with a new question; tap to stop; swipe for volume.
 bool __wrap__ZN5board9readTouchERfS0_(float &x, float &y) {
-  static const struct { uint32_t from, to; const char *what; float move; } S[] = {
+  static const struct { uint32_t from, to; const char *what; float move, x = 180, y = 300, side = 0; } S[] = {
+#ifdef NAP_TEST
+      {8000, 10000, "hold: question 1", 0}, {22000, 22500, "touch while dark: must be ignored", 0}, {28300, 30500, "hold: question right after waking", 0}, {33000, 33300, "swipe right: history", 0, 100, 200, 160},
+#elif defined(TOUR_TEST)
+      {15000, 17500, "hold: question", 0}, {25000, 25300, "swipe right: history", 0, 100, 200, 160}, {28000, 28300, "swipe: back", 0, 100, 200, 160},
+      {29000, 29300, "swipe left: settings", 0, 260, 200, -160}, {30000, 30100, "tap: chat", 0, 100, 190}, {38000, 38100, "tap: 2nd model", 0, 100, 170},
+      {39000, 39100, "tap: clock", 0, 100, 400}, {40000, 40100, "tap: by hand", 0, 100, 170}, {41000, 41100, "tap: hour up", 0, 90, 110}, {42000, 42100, "tap: save", 0, 180, 390},
+      {43000, 43100, "tap: clock", 0, 100, 400}, {44000, 44100, "tap: Tokyo", 0, 100, 240}, {45000, 45100, "tap: hands-free", 0, 100, 110}, {52000, 52300, "swipe: back", 0, 100, 200, 160}, {53000, 53300, "swipe: back", 0, 100, 200, 160},
+#else
 #ifdef FREE_TEST
       {8000, 8100, "tap: start hands-free", 0}, {23000, 23100, "tap: stop the answer", 0}, {36500, 36600, "tap: end", 0}, {41000, 41100, "tap: start", 0}, {43000, 43100, "tap: end", 0}, {48500, 51200, "hold: question", 0}, {61000, 61100, "tap: start, then silence", 0}
 #else
       {2000, 4500, "hold: question 1", 0}, {9000, 11000, "touch while off: must be ignored", 0}, {15000, 17000, "hold: question 2", 0}, {18500, 20500, "hold: question 3 interrupts", 0},
       {25500, 25600, "tap: stop", 0}, {28000, 28500, "swipe up: volume", 120}, {30000, 30100, "tap: hint", 0}, {31000, 33000, "hold: question 4", 0}
+#endif
 #endif
   };
   static int said = -1; static uint32_t shown = 0;
@@ -120,7 +151,7 @@ bool __wrap__ZN5board9readTouchERfS0_(float &x, float &y) {
   if (t - shown > 3000) { shown = t; Serial.printf("[emu] %lu ms, played %lu samples\n", (unsigned long)t, (unsigned long)heardSamples); }
   for (int i = 0; i < (int)(sizeof S / sizeof *S); i++) if (t >= S[i].from && t < S[i].to) {
     if (said != i) { said = i; Serial.printf("[emu] %s\n", S[i].what); }
-    x = 180; y = 300 - S[i].move * (t - S[i].from) / (S[i].to - S[i].from); return true;
+    { const float k = (float)(t - S[i].from) / (S[i].to - S[i].from); x = S[i].x + S[i].side * k; y = S[i].y - S[i].move * k; } return true;
   }
   return false;
 }

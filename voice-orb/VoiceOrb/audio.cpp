@@ -73,6 +73,13 @@ static bool startCodec() {
   return ok;
 }
 
+static volatile bool resting = false, micRests = false, speakerRests = false;
+static void restCodec() {           // Espressif's suspend sequence for the ES8311
+  static const uint8_t S[][2] = {{0x32, 0x00}, {0x17, 0x00}, {0x0E, 0xFF}, {0x12, 0x02}, {0x14, 0x00}, {0x0D, 0xFA}, {0x15, 0x00},
+                                 {0x02, 0x10}, {0x00, 0x00}, {0x00, 0x1F}, {0x01, 0x30}, {0x01, 0x00}, {0x45, 0x00}, {0x0D, 0xFC}, {0x02, 0x00}};
+  for (auto &r : S) board::codecWrite(r[0], r[1]);
+}
+
 static bool startBus() {
   i2s_chan_config_t c = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   c.dma_desc_num = 6;
@@ -102,6 +109,8 @@ static void micTask(void *) {
   Down24to16 down;
   Lift lift;
   for (;;) {
+    if (resting) { micRests = true; mic = 0; vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+    micRests = false;
     size_t got = 0;
     if (i2s_channel_read(rx, in, sizeof in, &got, 1000) != ESP_OK || got < sizeof in) { vTaskDelay(1); continue; }
     for (int i = 0; i < BLOCK; i++) mono[i] = in[i * 2];         // the mic is on the left
@@ -133,6 +142,8 @@ static void speakerTask(void *) {
   bool amp = false;
   for (;;) {
     ampOn = amp;
+    if (resting && !amp) { speakerRests = true; vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+    speakerRests = false;
     uint32_t n = 0;
     {
       Guard g;
@@ -235,6 +246,25 @@ Heard chime(bool listen) {
 void start() {
   xTaskCreatePinnedToCore(micTask, "mic", 4096, nullptr, 10, nullptr, 1);
   xTaskCreatePinnedToCore(speakerTask, "speaker", 4096, nullptr, 11, nullptr, 1);
+}
+
+void rest(bool on) {
+  if (on == resting) return;
+  if (on) {
+    resting = true;
+    for (int i = 0; i < 150 && !(micRests && speakerRests); i++) delay(10);
+    if (!micRests || !speakerRests) { resting = false; return; }        // something sounds after all
+    digitalWrite(AMP, LOW);
+    i2s_channel_disable(tx);
+    i2s_channel_disable(rx);
+    restCodec();
+    return;
+  }
+  i2s_channel_enable(tx);
+  i2s_channel_enable(rx);
+  delay(5);
+  if (!startCodec() && !startCodec()) Serial.println("sound: the codec did not wake up");
+  resting = false;
 }
 
 float micLevel() { return mic; }

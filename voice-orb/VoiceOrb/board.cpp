@@ -1,14 +1,18 @@
 #include "board.h"
 
+#include "clock.h"
+
 #include <Arduino.h>
 #include <Wire.h>
+#include <driver/gpio.h>
 #include <driver/spi_master.h>
+#include <esp_sleep.h>
 #include <esp_heap_caps.h>
 
 namespace board {
 
 static constexpr int LCD_D0 = 4, LCD_D1 = 5, LCD_D2 = 6, LCD_D3 = 7, LCD_CLK = 11, LCD_CS = 12;
-static constexpr int I2C_SDA = 15, I2C_SCL = 14, BOOT_KEY = 0;
+static constexpr int I2C_SDA = 15, I2C_SCL = 14, BOOT_KEY = 0, TOUCH_INT = 21, AMP = 46;
 static constexpr int W = 368, H = 448;
 static constexpr uint8_t EXPANDER = 0x20, AXP2101 = 0x34, ES8311 = 0x18;
 static constexpr uint8_t TOUCH_V1 = 0x38, TOUCH_V2 = 0x15;
@@ -95,9 +99,11 @@ static bool startBus() {
   return true;
 }
 
-static void startPanel() {
-  command(0x01);                    // software reset
-  delay(200);
+static void startPanel(bool reset = true) {
+  if (reset) {
+    command(0x01);                  // software reset
+    delay(200);
+  }
   command(0x11);                    // sleep out
   delay(120);
   if (rev == Revision::V2_CO5300) {
@@ -153,9 +159,49 @@ void sendStrip(int y, uint16_t *pixels) {
 
 void brightness(uint8_t level) { command1(0x51, level); }
 
+static uint32_t panelAt = 0;
+void panelSleep() {
+  command1(0x51, 0);
+  command(0x28);                    // display off
+  delay(5);
+  command(0x10);                    // sleep in
+  panelAt = millis();
+}
+void panelWake() {
+  if (millis() - panelAt < 120) delay(120);     // it must not be woken sooner than that
+  startPanel(false);                // repeats the settings, in case any were lost
+}
+
+// ---- Sleep -----------------------------------------------------------------------
+bool nap(uint32_t ms, bool touchWakes) {
+  const gpio_num_t boot = (gpio_num_t)BOOT_KEY, touch = (gpio_num_t)TOUCH_INT;
+  while (inFlight) finishOne();
+  Serial.flush();
+  for (int p : {BOOT_KEY, TOUCH_INT, I2C_SDA, I2C_SCL, AMP}) gpio_sleep_sel_dis((gpio_num_t)p);     // keep them as they are
+  touchWakes = touchWakes && digitalRead(TOUCH_INT) == HIGH;    // a line that rests low would never let it sleep
+  gpio_wakeup_enable(boot, GPIO_INTR_LOW_LEVEL);
+  if (touchWakes) gpio_wakeup_enable(touch, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  esp_sleep_enable_timer_wakeup(ms * 1000ULL);
+  const esp_err_t e = esp_light_sleep_start();
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  gpio_wakeup_disable(boot);
+  if (touchWakes) gpio_wakeup_disable(touch);
+  if (e != ESP_OK) delay(20);
+  return e == ESP_OK;
+}
+
+void powerOff() {
+  uint8_t v = 0;
+  if (!get(AXP2101, 0x10, &v, 1)) return;
+  put(AXP2101, 0x10, v | 0x01);     // soft power-off, as in Waveshare's XPowersLib
+  delay(1500);
+}
+
 // ---- Start-up ------------------------------------------------------------------
 bool begin() {
   pinMode(BOOT_KEY, INPUT_PULLUP);
+  pinMode(TOUCH_INT, INPUT_PULLUP);
   Wire.begin(I2C_SDA, I2C_SCL, 400000);
   Wire.setTimeOut(20);
 
@@ -212,6 +258,23 @@ bool readTouch(float &x, float &y) {
 }
 
 Charge readPower() { return charger.read(); }
+
+// The PCF85063 keeps time while the board is off, for as long as the battery lasts.
+static constexpr uint8_t CLOCK = 0x51;
+uint32_t readClock() {
+  uint8_t r[8];
+  return get(CLOCK, 0x03, r, 8) ? fromChip(r) : 0;
+}
+bool writeClock(uint32_t t) {
+  uint8_t mode = 0, r[8];
+  if (!get(CLOCK, 0x00, &mode, 1)) return false;
+  if (mode & 0x22 && !put(CLOCK, 0x00, mode & ~0x22)) return false;     // running, 24 hours
+  toChip(t, r);
+  Wire.beginTransmission(CLOCK);
+  Wire.write((uint8_t)0x03);
+  Wire.write(r, 8);
+  return Wire.endTransmission() == 0;
+}
 
 bool hasTouch() { return touchAddr; }
 bool codecWrite(uint8_t reg, uint8_t v) { return put(ES8311, reg, v); }

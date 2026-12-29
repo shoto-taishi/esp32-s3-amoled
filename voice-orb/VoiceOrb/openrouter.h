@@ -19,6 +19,9 @@ struct Settings {
   std::string ap;                               // password of the board's own setup network
   std::string live = "openai/gpt-realtime-2.1-mini";   // hands-free; "off" uses the models above
   std::string liveVoice;                        // empty: the model's own
+  std::string nets;                             // more Wi-Fi networks: see known.h
+  std::string clock = "HKT-8";                  // time zone, or "hand" for a time set by hand
+  std::string keep = "on";                      // the history: "on" or "off"
   static const char *const DEFAULT_PROMPT;
 };
 
@@ -42,6 +45,14 @@ bool chat(Http &h, const Settings &s, const History &past, const Cancel &c,
 bool say(Http &h, const Settings &s, const std::string &text, const Cancel &c,
          const std::function<bool(const int16_t *, size_t)> &onAudio, std::string &error,   // 24 kHz mono
          bool cantonese = false);               // read Chinese text the Cantonese way
+// Tries a model with the smallest request there is. Returns the HTTP status, 0 without an answer.
+int tryChat(Http &h, const Settings &s, const std::string &model, const Cancel &c);
+int tryVoice(Http &h, const Settings &s, const std::string &model, const std::string &voice, bool chinese, const Cancel &c);
+
+// Some models are closed to some keys or countries. On "Automatic", which is every setting at its
+// default, the calls above step over to another model, and remember that for an hour or until this
+// is called. A model that the user picked is never swapped: the error says that it is not available.
+void forgetClosed();
 bool checkKey(Http &h, const Settings &s, std::string &error);
 
 std::string instructions(const Settings &s);     // the personality, and which language to answer in

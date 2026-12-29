@@ -35,6 +35,8 @@ class Http {
   bool cancelled() const { return cancel_ && cancel_(); }
   bool warmUp();                                // connect ahead of time, replacing a dead connection
   void close();
+  uint32_t date() const { return date_; }       // what the server's clock said last, 0 if unknown
+  uint32_t now() { return t_.ms(); }
   bool handOver();                              // gives the open connection away; false if there is none
 
  private:
@@ -47,6 +49,7 @@ class Http {
   bool open_ = false, clean_ = true, chunked_ = false, keep_ = false, done_ = true, gotReply_ = false;
   long left_ = 0;                               // bytes left in body or chunk, -1 until closed
   int status_ = 0;
+  uint32_t date_ = 0;
   uint32_t timeout_ = 20000, lastUse_ = 0;
   std::string type_;
   char buf_[2048];

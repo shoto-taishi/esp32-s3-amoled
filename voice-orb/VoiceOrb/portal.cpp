@@ -9,6 +9,8 @@
 #include <esp_random.h>
 #include <qrcode.h>
 
+#include "known.h"
+
 namespace portal {
 
 static WebServer web(80);
@@ -27,7 +29,8 @@ static const Item ITEMS[] = {{"ssid", &Settings::ssid}, {"pass", &Settings::pass
                              {"chat", &Settings::chat}, {"hear", &Settings::hear}, {"speak", &Settings::speak},
                              {"voice", &Settings::voice}, {"prompt", &Settings::prompt},
                              {"ap", &Settings::ap}, {"zhspeak", &Settings::zhSpeak}, {"zhvoice", &Settings::zhVoice},
-                             {"live", &Settings::live}, {"livevoice", &Settings::liveVoice}};     // the order is part of the copy's format: only append
+                             {"live", &Settings::live}, {"livevoice", &Settings::liveVoice}, {"nets", &Settings::nets},
+                             {"clock", &Settings::clock}, {"keep", &Settings::keep}};     // the order is part of the copy's format: only append
 static constexpr uint8_t COUNT = sizeof ITEMS / sizeof *ITEMS;
 static constexpr uint32_t MAGIC = 0x3142524F;   // "ORB1"
 static constexpr size_t COPY_SIZE = 16384;
@@ -70,6 +73,17 @@ static uint32_t checksum(const std::string &b) {
   uint32_t h = 2166136261u;
   for (uint8_t c : b) h = (h ^ c) * 16777619u;
   return h;
+}
+
+// The history sits just before that copy.
+Diary::Flash diaryFlash() {
+  size_t end = 0;
+  const esp_partition_t *p = copyArea(end);
+  if (!p || end < Diary::BYTES) return {[](size_t, void *, size_t) { return false; }, [](size_t, const void *, size_t) { return false; }, [](size_t, size_t) { return false; }};
+  const size_t at = end - Diary::BYTES;
+  return {[=](size_t a, void *to, size_t n) { return esp_partition_read(p, at + a, to, n) == ESP_OK; },
+          [=](size_t a, const void *from, size_t n) { return esp_partition_write(p, at + a, from, n) == ESP_OK; },
+          [=](size_t a, size_t n) { return esp_partition_erase_range(p, at + a, n) == ESP_OK; }};
 }
 
 static bool readCopy(std::string &b) {
@@ -123,6 +137,7 @@ void forget() {
   p.end();
   size_t at;
   if (const esp_partition_t *a = copyArea(at)) esp_partition_erase_range(a, at, COPY_SIZE);
+  diaryFlash().erase(0, Diary::BYTES);
 }
 
 bool load(Settings &s) {
@@ -172,8 +187,20 @@ static void page() {
   field(h, "ssid", "Wi-Fi name", cur.ssid, "2.4 GHz only. On an iPhone hotspot, turn on Maximize Compatibility.", "list=nets required maxlength=32");
   h += "<datalist id=nets>" + networks + "</datalist>";
   const bool hasPass = !cur.pass.empty(), hasKey = !cur.key.empty();
-  field(h, "pass", "Wi-Fi password", "", hasPass ? "&#10003; Already saved. Only type one if the network changed." : "",
+  field(h, "pass", "Wi-Fi password", "", hasPass ? "&#10003; Already saved. Only type one for a new network." : "",
         hasPass ? "type=password maxlength=63 placeholder=Saved" : "type=password maxlength=63");
+  const std::vector<Net> nets = unpackNets(cur.nets);
+  if (!nets.empty()) {
+    h += "<label>Other networks it knows</label><small>It joins whichever is in reach, the strongest first. Tick one to remove it.</small>";
+    for (size_t i = 0; i < nets.size(); i++) h += "<label class=c><input type=checkbox name=drop" + String((int)i) + " value=1>" + esc(nets[i].ssid) + "</label>";
+  }
+  h += "<details><summary>Add more Wi-Fi networks</summary><small>Home, work, a phone hotspot: it joins whichever is in reach, the strongest first. Up to 8 in all.</small>";
+  for (int i = 0; i < 3; i++) {
+    const String n(i);
+    h += "<label>Name</label><input name=addssid" + n + " list=nets maxlength=32 autocapitalize=off autocorrect=off spellcheck=false>"
+         "<label>Password</label><input name=addpass" + n + " type=password maxlength=63>";
+  }
+  h += "</details>";
   const String tail = hasKey && cur.key.size() > 12 ? " (ends in " + esc(cur.key.substr(cur.key.size() - 4)) + ")" : String("");
   field(h, "key", "OpenRouter key", "", hasKey ? ("&#10003; Already saved" + tail + ". Only type one to replace it.").c_str()
                                                : "Starts with sk-or-. Make one at openrouter.ai/settings/keys, with a credit limit.",
@@ -190,7 +217,7 @@ static void page() {
   h += "<label for=prompt>Personality</label><textarea id=prompt name=prompt rows=7 maxlength=1500>" + esc(cur.prompt) + "</textarea>";
   h += String("<label class=c><input type=checkbox name=search value=1") + (cur.search ? " checked" : "") + ">Let it search the web (costs extra per search)</label>";
   h += "</details><button>Save and start</button></form>";
-  if (complete(cur)) h += "<details><summary>Erase my settings</summary><p>Removes the Wi-Fi and key, for when you give the board away.</p>"
+  if (complete(cur)) h += "<details><summary>Erase my settings</summary><p>Removes the Wi-Fi, key and history, for when you give the board away.</p>"
                           "<form method=post action=/forget><button class=e>Erase everything</button></form></details>";
   h += "</main>";
   web.sendHeader("Cache-Control", "no-store");
@@ -205,13 +232,19 @@ static void done(int status, const char *title, const char *text) {
 static void save() {
   auto arg = [](const char *n) { String v = web.arg(n); v.trim(); v.replace("\r\n", "\n"); return std::string(v.c_str()); };
   Settings s = cur;
+  size_t dropped = 0;
   const Settings def;
   std::string ssid = web.arg("ssid").c_str();
   if (arg("ssid") == cur.ssid) ssid = cur.ssid;           // phone keyboards like to add a space
   const std::string pass = web.arg("pass").c_str(), key = arg("key");
-  if (!pass.empty()) s.pass = pass;
-  else if (ssid != cur.ssid) s.pass.clear();              // a different network without a password
-  s.ssid = ssid;
+  std::vector<Net> keep;
+  for (auto &n : unpackNets(s.nets)) if (!web.hasArg(("drop" + std::to_string(keep.size() + dropped)).c_str())) keep.push_back(n); else dropped++;
+  s.nets = packNets(keep);
+  if (!ssid.empty()) switchNet(s.ssid, s.pass, s.nets, ssid, pass);     // the old network stays known
+  for (int i = 2; i >= 0; i--) {
+    const std::string n = std::to_string(i);
+    addNet(s.ssid, s.pass, s.nets, web.arg(("addssid" + n).c_str()).c_str(), web.arg(("addpass" + n).c_str()).c_str());
+  }
   if (!key.empty()) s.key = key;
   if (!complete(s)) { web.sendHeader("Location", "/"); web.send(303); return; }
   for (int i : {3, 4, 5, 6, 7, 9, 10, 11, 12}) {                  // models, voices and personality

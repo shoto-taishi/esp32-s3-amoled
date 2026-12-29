@@ -1,5 +1,6 @@
 #include "openrouter.h"
 
+#include <atomic>
 #include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,30 +149,78 @@ static bool hearWith(Http &h, const Settings &s, const std::string &model, const
   if (!ok) error = "The speech model sent no text.";
   return ok;
 }
+// ---- Models that are closed here ---------------------------------------------------------
+static std::atomic<uint32_t> journey{1};
+void forgetClosed() { journey++; }
+
+class Closed {                                  // one for each kind of request, as they run in different tasks
+ public:
+  bool has(const std::string &model, uint32_t ms) {
+    for (auto &e : list_) if (e.model == model) return e.journey == journey && ms - e.at < 3600 * 1000;
+    return false;
+  }
+  void note(int st, const std::string &model, uint32_t ms) {
+    if (st != 403 && st != 404) return;         // region, privacy rule, or gone: it will not change soon
+    printf("%s is closed here (%d)\n", model.c_str(), st);
+    for (auto &e : list_) if (e.model == model) { e.at = ms; e.journey = journey; return; }
+    if (list_.size() > 8) list_.erase(list_.begin());
+    list_.push_back({model, ms, journey});
+  }
+ private:
+  struct Entry { std::string model; uint32_t at, journey; };
+  std::vector<Entry> list_;
+};
+
+// A model that the user picked is not swapped for another. This tells them what to do instead.
+static std::string notHere(int st, const std::string &model, const std::string &error) {
+  if (st != 403 && st != 404) return error;
+  printf("%s: %s\n", model.c_str(), error.c_str());
+  return model.substr(model.find('/') + 1) + " is not available here. Swipe left to choose another.";
+}
+
 // A wrong key, no credit, or the user moving on: another model would not help.
 static bool final(int st, const std::string &error) { return st == 401 || st == 402 || error.empty(); }
 
 bool transcribe(Http &h, const Settings &s, const int16_t *pcm, size_t samples,
                 const Cancel &c, std::string &text, std::string &error) {
-  static const char *const SPARE = "openai/whisper-large-v3-turbo";
-  int st = 0;
-  if (hearWith(h, s, s.hear, pcm, samples, c, text, error, st)) return true;
-  if (final(st, error) || s.hear == SPARE) return false;
-  std::string e;
-  if (hearWith(h, s, SPARE, pcm, samples, c, text, e, st)) { error.clear(); return true; }
-  if (e.empty()) error.clear();                 // cancelled meanwhile
+  static Closed closed;
+  const std::string tries[] = {s.hear, "qwen/qwen3-asr-1.7b", "elevenlabs/scribe-v3", "openai/whisper-large-v3-turbo"};
+  std::string first;
+  for (int i = 0; i < 4; i++) {
+    const std::string &m = tries[i];
+    if ((i && m == s.hear) || (closed.has(m, h.now()) && i < 3)) continue;
+    int st = 0;
+    std::string e;
+    if (hearWith(h, s, m, pcm, samples, c, text, e, st)) { error.clear(); return true; }
+    if (final(st, e)) { error = e; return false; }
+    closed.note(st, m, h.now());
+    if (first.empty()) first = e;               // what the chosen model said is the useful part
+    if (!st) break;                             // no connection: another model would not help
+  }
+  error = first;
   return false;
 }
 
 // ---- Chat --------------------------------------------------------------------------
-bool chat(Http &h, const Settings &s, const History &past, const Cancel &c,
-          const std::function<void(const std::string &)> &onText, std::string &error) {
-  std::string b = "{\"model\":" + quoted(s.chat) + ",\"stream\":true,\"max_tokens\":2000,\"provider\":{\"sort\":\"latency\"},";
+// For "Automatic": open models with many hosts, for when the first one is closed to this key or country.
+static const char *const SPARE_CHATS[] = {"qwen/qwen3-next-80b-a3b-instruct", "deepseek/deepseek-v3.2"};
+
+// These think before they speak unless told not to, which would take too long here.
+static bool canSkipThinking(const std::string &m) {
+  return m == "qwen/qwen4-35b-a3b" || m == "deepseek/deepseek-v4.1-flash-1214" || m == "anthropic/claude-haiku-5.5";
+}
+
+static bool chatWith(Http &h, const Settings &s, const std::vector<std::string> &models, const History &past, const Cancel &c,
+                     const std::function<void(const std::string &)> &onText, std::string &error, int &st) {
+  std::string b = "{\"models\":[";                // OpenRouter tries them in this order within one request
+  for (size_t i = 0; i < models.size(); i++) b += (i ? "," : "") + quoted(models[i]);
+  b += "],\"stream\":true,\"max_tokens\":2000,\"provider\":{\"sort\":\"latency\"},";
+  if (canSkipThinking(models[0])) b += "\"reasoning\":{\"effort\":\"none\"},";
   if (s.search) b += "\"tools\":[{\"type\":\"openrouter:web_search\",\"parameters\":{\"max_results\":3}}],";
   b += "\"messages\":[{\"role\":\"system\",\"content\":" + quoted(instructions(s)) + "}";
   for (auto &t : past.turns()) b += ",{\"role\":\"" + t.first + "\",\"content\":" + quoted(t.second) + "}";
   b += "]}";
-  const int st = h.request("POST", "/api/v1/chat/completions", s.key, b.size(),
+  st = h.request("POST", "/api/v1/chat/completions", s.key, b.size(),
                            [&](Http &x) { return x.send(b.data(), b.size()); }, c, 60000);
   if (!st) return lost(h, error);
   if (st != 200) {
@@ -208,6 +257,32 @@ bool chat(Http &h, const Settings &s, const History &past, const Cancel &c,
   if (n < 0 && !finished) return lost(h, error);
   if (!any) { error = "The chat model sent an empty reply. Try another model."; return false; }
   return true;
+}
+
+bool chat(Http &h, const Settings &s, const History &past, const Cancel &c,
+          const std::function<void(const std::string &)> &onText, std::string &error) {
+  static Closed closed;
+  if (s.chat != Settings().chat) {
+    int st = 0;
+    if (chatWith(h, s, {s.chat}, past, c, onText, error, st)) return true;
+    error = notHere(st, s.chat, error);
+    return false;
+  }
+  std::vector<std::string> models = {s.chat};
+  for (auto m : SPARE_CHATS) if (s.chat != m) models.push_back(m);
+  bool heard = false;
+  auto sink = [&](const std::string &d) { heard = true; onText(d); };
+  std::string first;
+  if (closed.has(s.chat, h.now())) models.erase(models.begin());
+  for (int st; !models.empty(); models.erase(models.begin())) {     // in case the whole list is turned away for one of them
+    std::string e;
+    if (chatWith(h, s, models, past, c, sink, e, st)) { error.clear(); return true; }
+    if (heard || !st || final(st, e)) { error = e; return false; }
+    if (models[0] == s.chat) closed.note(st, s.chat, h.now());
+    if (first.empty()) first = e;
+  }
+  error = first;
+  return false;
 }
 
 // ---- Text to speech ------------------------------------------------------------------
@@ -275,16 +350,56 @@ static bool sayWith(Http &h, const Settings &s, const std::string &model, const 
 
 bool say(Http &h, const Settings &s, const std::string &text, const Cancel &c,
          const std::function<bool(const int16_t *, size_t)> &onAudio, std::string &error, bool cantonese) {
-  int st = 0;
-  if (!hasHan(text) || s.zhSpeak.empty()) return sayWith(h, s, s.speak, s.voice, cantonese, text, c, onAudio, error, st);
+  static Closed closed;
+  struct Voice { std::string model, voice; };
+  std::vector<Voice> tries;
+  const Settings def;
+  const bool own = hasHan(text) && !s.zhSpeak.empty();
+  if (own ? s.zhSpeak != def.zhSpeak || s.zhVoice != def.zhVoice : s.speak != def.speak || s.voice != def.voice) {
+    const Voice v = own ? Voice{s.zhSpeak, s.zhVoice} : Voice{s.speak, s.voice};
+    int st = 0;
+    if (sayWith(h, s, v.model, v.voice, cantonese, text, c, onAudio, error, st)) return true;
+    error = notHere(st, v.model, error);
+    return false;
+  }
+  if (hasHan(text)) {
+    tries.push_back(s.zhSpeak.empty() ? Voice{s.speak, s.voice} : Voice{s.zhSpeak, s.zhVoice});
+    tries.push_back({"elevenlabs/eleven-v4-turbo", "sarah"});       // lists Cantonese and Mandarin
+    if (!cantonese) tries.push_back({"hexgrad/kokoro-82m", "zf_xiaobei"});    // knows Mandarin only
+  } else {
+    tries.push_back({s.speak, s.voice});
+    tries.push_back({"hexgrad/kokoro-82m", "af_heart"});
+    tries.push_back({"elevenlabs/eleven-v4-turbo", "sarah"});
+  }
   bool heard = false;
   auto sink = [&](const int16_t *p, size_t n) { heard = true; return onAudio(p, n); };
-  if (sayWith(h, s, s.zhSpeak, s.zhVoice, cantonese, text, c, sink, error, st)) return true;
-  if (heard || final(st, error)) return false;
-  std::string e;                                // another company's voice that lists Cantonese and Mandarin
-  if (sayWith(h, s, "elevenlabs/eleven-v4-turbo", "sarah", cantonese, text, c, sink, e, st)) { error.clear(); return true; }
-  if (e.empty()) error.clear();
+  std::string first;
+  for (size_t i = 0; i < tries.size(); i++) {
+    const Voice &v = tries[i];
+    if ((i && v.model == tries[0].model) || (closed.has(v.model, h.now()) && i + 1 < tries.size())) continue;
+    int st = 0;
+    std::string e;
+    if (sayWith(h, s, v.model, v.voice, cantonese, text, c, sink, e, st)) { error.clear(); return true; }
+    if (heard || final(st, e)) { error = e; return false; }
+    closed.note(st, v.model, h.now());
+    if (first.empty()) first = e;
+    if (!st) break;
+  }
+  error = first;
   return false;
+}
+
+int tryChat(Http &h, const Settings &s, const std::string &model, const Cancel &c) {
+  const std::string b = "{\"model\":" + quoted(model) + ",\"max_tokens\":16," + (canSkipThinking(model) ? "\"reasoning\":{\"effort\":\"none\"}," : "") +
+                        "\"messages\":[{\"role\":\"user\",\"content\":\"Say OK.\"}]}";
+  const int st = h.request("POST", "/api/v1/chat/completions", s.key, b.size(), [&](Http &x) { return x.send(b.data(), b.size()); }, c, 12000);
+  if (st) h.readAll(16384);
+  return st;
+}
+int tryVoice(Http &h, const Settings &s, const std::string &model, const std::string &voice, bool chinese, const Cancel &c) {
+  int st = 0;
+  std::string e;
+  return sayWith(h, s, model, voice, false, chinese ? "好。" : "OK.", c, [](const int16_t *, size_t) { return true; }, e, st) ? 200 : st == 200 ? 0 : st;
 }
 
 bool checkKey(Http &h, const Settings &s, std::string &error) {

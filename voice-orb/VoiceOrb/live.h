@@ -13,6 +13,8 @@ class Live {
   explicit Live(Transport &t) : ws_(t) {}
   // 101 when open. `bare` leaves out every setting that a model might refuse.
   int open(const Settings &s, const History &past, bool connected, bool bare, const Cancel &c);
+  int check(const Settings &s, const std::string &model, bool connected, const Cancel &c);      // opens and closes; returns as open()
+  static bool hears(const Settings &s);         // does this model write down what the user says?
   bool sound(const int16_t *pcm, size_t n);     // mic, 24 kHz
   bool stopAnswer(uint32_t heardMs, bool cancel);            // the user cut the answer off after this long
   int poll(LiveEvent &e);                       // 1 an event, 0 nothing yet, -1 closed

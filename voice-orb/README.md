@@ -14,7 +14,9 @@ question, let go. The words of the answer show on screen.
 | Hold the screen | Asks one question, for up to 30 seconds. Let go to send. Ends a hands-free chat |
 | Hold while it talks | Interrupts it with a new question |
 | Swipe up or down | Volume |
-| Press PWR briefly | Screen off. Press again for on. The answer to a held question keeps talking, a hands-free chat ends, and touch does nothing while it is off |
+| Swipe left | Settings: models, voices, clock, history |
+| Swipe right | History: what you said and what it answered |
+| Press PWR briefly | Screen off. Press again for on. The answer to a held question keeps talking, a hands-free chat ends, and touch does nothing while it is off. Then the board sleeps |
 | Press BOOT | Starts a new conversation |
 | Hold BOOT for 2 seconds | Opens or leaves the setup page |
 
@@ -33,7 +35,35 @@ needs about $1 of credit to start.
 `openai/gpt-realtime-2.1-mini` costs about 1 to 3 US cents a minute of talking
 (December 2026 prices: $10 per million audio tokens in, $20 out). It speaks Cantonese,
 Mandarin and English, but its Cantonese accent may be less native than the voice that
-hold to talk uses. For that voice hands-free too, set the hands-free model to `off`.
+hold to talk uses. For that voice hands-free too, choose Standard under Hands-free.
+
+## Settings on the orb
+
+Swipe left, then tap a row to drop its list down. Swipe sideways or tap the title to go
+back. Changes are saved at once.
+
+- **Hands-free, Chat, Voice, Voice for Chinese.** Opening a list sends each model a tiny
+  test request, and shows those that answered. So it is always the list for your key, its
+  privacy rules and the place you are in. The tests cost a small fraction of a cent.
+  "Automatic" steps over to another model by itself when one is not available. A model that
+  you pick is never swapped: if it is not available, the orb says so, and you pick another.
+  (Hands-free then carries on at standard speed.)
+- **Clock.** The orb sets it from the internet. Pick your time zone, or "Set by hand". A time
+  set by hand stays until you pick a zone again. The clock chip keeps it running while the
+  board is off.
+- **History.** On, off, or "Clear now", which takes a second tap.
+
+## History
+
+The last 120 things said are kept on the board, through restarts and updates. They are
+stored unencrypted, so anyone who has the board can read them. In a hands-free chat the
+live model does not write down your words, so the orb has them written down by the speech to
+text model as well, which costs a little extra. With History off it does not.
+
+## Wi-Fi
+
+It knows up to 8 networks and joins whichever is in reach, the strongest first. It looks
+again when one drops, and after sleeping. Add or remove them on the setup page.
 
 ## Battery
 
@@ -41,12 +71,20 @@ The battery percentage is in the upper right corner, with a bolt while it charge
 On USB, a ring around the idle orb shows the charge, with light running along it, and
 turns green when full. The line below says how long until it is full, once the
 percentage has risen a few times. It tells you when the battery drops to 15% and 5%.
-The firmware does not change the board's own charging settings.
+
+The screen dims after 45 seconds and goes off after 3 minutes on battery or 10 on USB. Then
+the screen and the sound chip sleep. On battery the Wi-Fi goes off too and the chip sleeps,
+looking four times a second whether you pressed PWR. PWR or BOOT wakes it, and so does a
+touch if it fell asleep by itself. The Wi-Fi needs a second or two after that; you can
+already talk. After 4 hours asleep on battery it switches off completely: press PWR to start
+it. If it ever does not wake, hold PWR until it is off, then press it again. On USB the chip
+stays awake, so that you can flash it. If a computer does not see it, hold BOOT while you
+plug in the cable. The firmware does not change the board's own charging settings.
 
 ## What you need
 
 - A computer with Chrome or Edge and a USB-C data cable, once, to flash the board
-- A 2.4 GHz Wi-Fi network
+- One or more 2.4 GHz Wi-Fi networks
 - An OpenRouter key with some credit: https://openrouter.ai/settings/keys.
   Give the key its own credit limit. It is stored unencrypted on the board, so
   anyone who has the board could read it.
@@ -77,19 +115,20 @@ settings" on the setup page. Use that before you give the board away.
    The setup network keeps the same password, so your phone can remember it.
 2. A page opens. If not, scan the second code or open http://192.168.4.1
 3. Fill in your Wi-Fi, its password and the OpenRouter key, then save.
+   More networks go under "Add more Wi-Fi networks".
 4. When the screen says "Tap to chat", it is ready.
 
 ## Models
 
-Change these on the setup page, under "Models and personality".
+Pick them on the orb, or type any other on the setup page, under "Models and personality".
 
 | Job | Default |
 | --- | --- |
 | Hands-free | `openai/gpt-realtime-2.1-mini`, voice `marin` |
-| Speech to text | `qwen/qwen3-asr-1.7b` (Whisper steps in if it fails) |
-| Chat | `google/gemini-3.5-flash-lite` |
-| Voice | `google/gemini-3.8-flash-lite-tts`, voice `Kore` |
-| Voice for Chinese text | the same; Eleven v4 Turbo steps in if it fails |
+| Speech to text | `qwen/qwen3-asr-1.7b`; ElevenLabs Scribe or Whisper steps in |
+| Chat | `google/gemini-3.5-flash-lite`; Qwen3 Next or DeepSeek steps in |
+| Voice | `google/gemini-3.8-flash-lite-tts`, voice `Kore`; Kokoro steps in |
+| Voice for Chinese text | the same; Eleven v4 Turbo steps in |
 
 It answers in the language you speak. Cantonese is answered in spoken Cantonese
 and Chinese text always uses the voice for Chinese, whatever the main voice is.
@@ -123,7 +162,7 @@ APP/9.9MB FATFS), PSRAM OPI PSRAM, USB CDC On Boot Enabled.
 
 ## Files
 
-- `VoiceOrb/` the firmware. `http`, `ws`, `live`, `openrouter`, `speech` and `ui` are plain C++
+- `VoiceOrb/` the firmware. `http`, `ws`, `live`, `openrouter`, `speech`, `picker`, `diary` and `ui` are plain C++
 - `host/test.cpp` tests those against `host/mock.js`, a stand-in for OpenRouter
 - `host/build.sh` builds without the IDE, and `QEMU=1` builds for the emulator
 - The fonts are Inter and Noto Sans CJK HK, both under the SIL Open Font License

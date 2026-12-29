@@ -43,6 +43,7 @@ void tick();                                    // a short beep at the current v
 // Call after begin() and before start(). The levels are the tone in the mic, 0..32767.
 struct Heard { bool ok; int with, without; };    // amplifier on, and off
 Heard chime(bool listen);
+void rest(bool on);                             // powers the codec and the sound bus down, or up again
 void start();                                   // from here on the tasks own the sound
 
 }  // namespace audio

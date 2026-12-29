@@ -10,7 +10,12 @@
 #include "../VoiceOrb/live.h"
 #include "openrouter.h"
 #include "speech.h"
+#include <algorithm>
 #include "charger.h"
+#include "clock.h"
+#include "diary.h"
+#include "known.h"
+#include "picker.h"
 static int bad = 0;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); bad++; } } while (0)
 struct Tcp : Transport {
@@ -48,6 +53,94 @@ static uint32_t spoken(Vad &v, float level, int ms, float noise, int &done) {   
   }
   return began;
 }
+static void more(Tcp &, Http &h) {
+  Cancel no = [] { return false; }; std::string e, got;
+  auto sink = [](const int16_t *, size_t) { return true; };
+  History past; past.add("user", "hi");
+  { // a country where OpenAI, Google and Anthropic are closed
+    Settings k; k.key = "sk-or-hk"; forgetClosed();
+    for (int i = 0; i < 3; i++) { got.clear(); CHECK(chat(h, k, past, no, [&](const std::string &d) { got += d; }, e) && !got.empty() && e.empty()); }
+    CHECK(say(h, k, "Hello", no, sink, e) && e.empty()); CHECK(say(h, k, "你好呀", no, sink, e, true) && e.empty());
+    std::vector<int16_t> p(3000, 5); std::string t; CHECK(transcribe(h, k, p.data(), 3000, no, t, e));
+    k.chat = "openai/gpt-5.4-mini"; CHECK(!chat(h, k, past, no, [](const std::string &) {}, e)); CHECK(e == "gpt-5.4-mini is not available here. Swipe left to choose another."); puts(e.c_str());
+    k.speak = "google/gemini-3.8-flash-lite-tts"; k.voice = "Puck"; CHECK(!say(h, k, "Hello", no, sink, e) && e.find("Swipe left") != std::string::npos);
+    CHECK(tryChat(h, k, "openai/gpt-5.4-mini", no) == 403); CHECK(tryChat(h, k, "qwen/qwen4-35b-a3b", no) == 200);
+    CHECK(tryVoice(h, k, "hexgrad/kokoro-82m", "af_heart", false, no) == 200); CHECK(tryVoice(h, k, "google/gemini-3.8-flash-lite-tts", "Puck", true, no) == 403);
+    forgetClosed();
+  }
+  { // time
+    CHECK(h.date() > TIME_KNOWN && labs((long)h.date() - (long)time(nullptr)) < 5);
+    CHECK(httpDate("Tue, 29 Dec 2026 13:17:20 GMT") == 1798550240); CHECK(!httpDate("") && !httpDate("Tue, 29 Dec 2026") && !httpDate("Tuesday, 29-Dec-26 13:17:20 GMT") && !httpDate("Tue, 29 Foo 2026 13:17:20 GMT"));
+    for (uint32_t t = TIME_KNOWN; t < 2500000000u; t += 7654321) {
+      uint8_t r[8]; toChip(t, r); CHECK(fromChip(r) == t);
+      time_t u = t; tm c; gmtime_r(&u, &c); CHECK(c.tm_wday == r[5] && epochOf(c.tm_year + 1900, c.tm_mon + 1, c.tm_mday, c.tm_hour, c.tm_min, c.tm_sec) == t);
+      r[1] |= 0x80; CHECK(!fromChip(r)); r[1] &= 0x7F; r[0] = 0; CHECK(!fromChip(r));
+    }
+    // Every zone on the list means what it says, winter and summer.
+    static const struct { const char *name; int winter, summer; } Z[] = {{"Hong Kong", 480, 480}, {"Tokyo", 540, 540}, {"Bangkok", 420, 420}, {"Delhi", 330, 330}, {"Dubai", 240, 240}, {"Paris", 60, 120}, {"London", 0, 60},
+      {"New York", -300, -240}, {"Chicago", -360, -300}, {"Denver", -420, -360}, {"Los Angeles", -480, -420}, {"Sydney", 660, 600}, {"Auckland", 780, 720}, {"UTC", 0, 0}};
+    size_t seen = 0;
+    for (auto &o : Picker::options(Picker::Clock)) for (auto &z : Z) if (!strcmp(o.name, z.name)) {
+      seen++; setenv("TZ", o.model ? o.model : Settings().clock.c_str(), 1); tzset(); tm c;
+      time_t w = epochOf(2027, 1, 15, 0, 0, 0), u = epochOf(2027, 7, 15, 0, 0, 0);
+      localtime_r(&w, &c); CHECK(c.tm_gmtoff == z.winter * 60); localtime_r(&u, &c); CHECK(c.tm_gmtoff == z.summer * 60);
+    }
+    CHECK(seen == Picker::options(Picker::Clock).size() - 1);
+  }
+  { // the history: flash that can only clear bits, power cuts, wear
+    std::vector<uint8_t> mem(Diary::BYTES, 0x3C); long left = -1; std::vector<int> wear(Diary::SECTORS);
+    Diary::Flash f = {[&](size_t a, void *to, size_t n) { memcpy(to, &mem[a], n); return true; },
+      [&](size_t a, const void *p, size_t n) { for (size_t i = 0; i < n; i++) { if (left == 0) return false; if (left > 0) left--; CHECK(a + i < mem.size() && mem[a + i] == 0xFF); mem[a + i] &= ((const uint8_t *)p)[i]; } return true; },
+      [&](size_t a, size_t n) { if (left == 0) return false; memset(&mem[a], 0xFF, n); for (size_t i = a; i < a + n; i += 4096) wear[i / 4096]++; return true; }};
+    { Diary d; CHECK(d.load(f).empty()); }      // whatever was there before
+    std::vector<std::string> want; srand(5);
+    for (int boot = 0; boot < 60; boot++) {
+      Diary d; auto got = d.load(f);
+      const size_t n = std::min(want.size(), Diary::KEPT); CHECK(got.size() == n);
+      for (size_t i = 0; i < n && i < got.size(); i++) { CHECK(std::string(got[i].text.data(), got[i].text.size()) == want[want.size() - n + i]); CHECK(got[i].orb == (got[i].text.size() % 2 == 1) && got[i].at == 1800000000 + got[i].text.size()); }
+      if (boot % 3 == 2) left = rand() % 3000;
+      for (int i = 0; i < 40; i++) {
+        std::string t; for (int k = rand() % 8 ? rand() % 60 + 1 : 700; k--;) t += "你好 ok"[0] ? (rand() % 2 ? "嘅" : "a") : "";
+        Diary::Entry x = {d.nextId(), 0, false, Diary::fit(t)}; x.at = 1800000000 + x.text.size(); x.orb = x.text.size() % 2;
+        if (!d.write(f, x)) break;
+        want.push_back(std::string(x.text.data(), x.text.size()));
+      }
+      left = -1;
+    }
+    int hi = 0, lo = 1 << 30; for (int w : wear) { hi = std::max(hi, w); lo = std::min(lo, w); } printf("  history sectors erased %d to %d times\n", lo, hi); CHECK(hi - lo <= 2);
+    { Diary d; d.load(f); CHECK(d.clear(f)); CHECK(d.write(f, {1, 2, true, "x"})); } { Diary d; auto g = d.load(f); CHECK(g.size() == 1 && g[0].text == "x"); }
+    const auto cut = Diary::fit(std::string(1496, 'a') + "嘅嘅嘅"); CHECK(cut.size() <= Diary::LONGEST && cut.substr(cut.size() - 4) == "a...");
+  }
+  { // the pages under a finger
+    Picker p; Settings k; uint32_t t = 1000; using P = Picker;
+    auto tap = [&](float x, float y) { p.touch(true, x, y, t += 40, k); p.touch(true, x + 3, y - 2, t += 40, k); return p.touch(false, 0, 0, t += 40, k); };
+    auto drag = [&](float x0, float y0, float x1, float y1) { p.touch(true, x0, y0, t += 30, k); for (int i = 1; i <= 8; i++) p.touch(true, x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8, t += 30, k); const auto e = p.touch(false, 0, 0, t += 30, k); for (int i = 0; i < 100; i++) p.glide(.03f, 2000, k); return e; };
+    CHECK(tap(100, 100) == P::Nothing && !p.isOpen());
+    p.openMenu(t); CHECK(tap(100, 190) == P::Nothing && p.list() == P::Chat);
+    CHECK(tap(100, 160) == P::Nothing && p.page() == P::List);       // only Automatic yet, so nothing below it
+    p.mark(P::Chat, 1, true); p.mark(P::Chat, 2, false); p.mark(P::Chat, 4, true); ui::Menu m; p.view(k, "", m); CHECK(m.rows.size() == 3 && m.rows[0].checked);
+    CHECK(tap(100, 230) == P::Changed && k.chat == "mistralai/mistral-large-2512" && p.page() == P::Menu);
+    p.reset(); p.mark(P::Chat, 4, false); tap(100, 190); p.view(k, "", m); CHECK(m.rows.size() == 2 && m.rows[1].checked && m.rows[1].small == "Not available here");
+    CHECK(tap(100, 100) == P::Changed && k.chat == Settings().chat); tap(100, 190); CHECK(tap(100, 100) == P::Nothing && p.page() == P::Menu);
+    CHECK(drag(100, 200, 260, 205) == P::Nothing && !p.isOpen());     // sideways: back
+    p.openMenu(t); tap(100, 100); CHECK(p.list() == P::LiveVoice); drag(260, 200, 100, 190); CHECK(p.page() == P::Menu); tap(60, 40); CHECK(!p.isOpen());
+    p.openMenu(t); tap(100, 400); CHECK(p.list() == P::Clock); drag(100, 400, 100, 50); tap(100, 380); CHECK(k.clock != "HKT-8" && k.clock != "hand" && p.page() == P::Menu); printf("  zone %s\n", k.clock.c_str());
+    tap(100, 400); CHECK(tap(100, 170) == P::Nothing && p.wantsDial() && !p.wantsDial()); p.openDial(23, 59);
+    tap(90, 110); CHECK(p.hour() == 0); tap(90, 290); CHECK(p.hour() == 23); tap(270, 110); CHECK(p.minute() == 0 && p.hour() == 23); tap(270, 290); CHECK(p.minute() == 59);
+    for (int i = 0; i < 60; i++) p.touch(true, 270, 110, t += 30, k);
+    p.touch(false, 0, 0, t += 30, k); CHECK(p.minute() > 5 && p.minute() < 20);
+    CHECK(tap(180, 390) == P::SetTime && k.clock == "hand" && p.page() == P::Menu);
+    drag(100, 400, 100, 100); tap(100, 400); CHECK(p.list() == P::Keep); CHECK(tap(100, 230) == P::Nothing); p.view(k, "", m); CHECK(m.rows[2].small.find("again") != std::string::npos); CHECK(tap(100, 230) == P::Clear && p.page() == P::Story);
+    p.openStory(t); p.glide(.03f, 0, k); p.glide(.03f, 2000, k); p.view(k, "", m); CHECK(m.scroll > 1600); drag(100, 100, 100, 300); p.view(k, "", m); CHECK(m.scroll < 1500 && m.scroll > 500); drag(100, 200, 300, 200); CHECK(!p.isOpen());
+    for (int i = 0; i < 200000; i++) { if (!p.isOpen()) p.openMenu(t); if (rand() % 97 == 0) p.openDial(3, 3); if (rand() % 13 == 0) p.mark(rand() % 4, rand() % 5, rand() % 2); p.touch(rand() % 4, rand() % 368, rand() % 448, t += rand() % 60, k); p.glide(.03f, rand() % 3000, k); p.wantsDial(); p.view(k, "x", m); CHECK(m.scroll >= 0); }
+  }
+  { // Wi-Fi networks
+    std::string mp = "a", ot; addNet("Main", mp, ot, "B", "b"); addNet("Main", mp, ot, "C", "c"); addNet("Main", mp, ot, "B", "b2"); addNet("Main", mp, ot, "Main", "a2"); addNet("Main", mp, ot, "", "x");
+    CHECK(mp == "a2" && ot == "C\tc\nB\tb2\n");
+    auto n = unpackNets("Cafe\tp3\nHotel\tp2\n"); CHECK(n.size() == 2 && n[1].ssid == "Hotel" && n[1].pass == "p2"); CHECK(packNets(n) == "Cafe\tp3\nHotel\tp2\n"); CHECK(unpackNets("").empty());
+    auto o = bestFirst(n, {{"Other", -20}, {"Hotel", -70}}); CHECK(!o.empty() && o[0].ssid == "Hotel");
+  }
+}
 int main() {
   Tcp t; Http h(t); Settings s; s.key = "sk-or-test"; std::string e, text;
   Cancel no = [] { return false; };
@@ -76,7 +169,7 @@ int main() {
     n = 0; CHECK(say(h, z, "你好呀，食咗飯未？", no, sink, e, true) && n == 24000);
     std::string l = lastCall(); CHECK(l.find("gemini-3.8-flash-lite-tts") != std::string::npos && l.find("Kore") != std::string::npos && l.find("Hong Kong Cantonese") != std::string::npos);
     CHECK(say(h, z, "你好，吃饭了吗？", no, sink, e)); CHECK(lastCall().find("instructions") == std::string::npos);
-    z.zhSpeak = "gone/x"; n = 0; CHECK(say(h, z, "你好。", no, sink, e, true) && n == 24000 && e.empty()); CHECK(lastCall().find("eleven-v4-turbo") != std::string::npos);
+    z.zhSpeak = "gone/x"; n = 0; CHECK(!say(h, z, "你好。", no, sink, e, true) && n == 0 && e == "x is not available here. Swipe left to choose another."); e.clear();
     z.speak = "gone/x"; CHECK(!say(h, z, "Hi", no, sink, e) && !e.empty()); e.clear();
     z.speak = "wav/x"; n = 0; peak = 0; CHECK(say(h, z, "Hi", no, sink, e) && n == 24000 && peak <= 9000);
     t.tiny = true; n = 0; CHECK(say(h, z, "Hi", no, sink, e) && n == 24000); t.tiny = false;
@@ -101,6 +194,8 @@ int main() {
   CHECK(h.warmUp()); CHECK(t.connects == 3); CHECK(h.warmUp() && checkKey(h, s, e)); CHECK(t.connects == 3);
   r.speak = "mp3/x"; CHECK(!say(h, r, "x", no, sink, e)); puts(e.c_str());
   r = s; r.chat = "none/none"; CHECK(!chat(h, r, past, no, [](const std::string &) {}, e)); puts(e.c_str());
+  CHECK(e.find("not available here") != std::string::npos);
+  more(t, h);
   r = s; r.key = "wrong"; CHECK(!checkKey(h, r, e)); puts(e.c_str());
   e.clear(); History m; m.add("user", "midfail"); CHECK(!chat(h, s, m, no, [](const std::string &) {}, e)); puts(e.c_str());
   // Cancelling stops at once, says nothing, and the next request still works.
