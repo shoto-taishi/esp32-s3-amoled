@@ -1,7 +1,7 @@
 voice-orb-update 1
-build 8
-path /shoto-taishi/esp32-s3-amoled/v0.7.0.rc-1/voice-orb/VoiceOrb-update.bin
-size 4479536
-sha256 2b90a983551194a9a19640366a7db3de547d6f855e8ddbcfa003250deb8294ae
-about A new face for the hologram baby, and a hologram gorilla.
-sig MEYCIQD3VM+TMHqvGoOkIx78AE8P+TJnTK8Objl+UDdorrPkUQIhAK6AQJhY+KHNz1S1aP0BrHmfxxwaJOP5WHfWDOw9XeHc
+build 9
+path /shoto-taishi/esp32-s3-amoled/v0.7.0.rc-2/voice-orb/VoiceOrb-update.bin
+size 4439184
+sha256 4030dd3d52356ffe6b555c5628dc4ecd02b5af2d77d17b2f3a00bd79b5441eb2
+about A more real hologram baby, and it notices when you stop talking, even with a fan or tap running.
+sig MEYCIQDt/Xi8uA49tGrK+VQ5MsePrk99Y9MreX96Q2MIMYiT3wIhAPzvW32qbe5/a5Z0WBSVp4iZ3rPdP6LWGnyQYUfcZWDC

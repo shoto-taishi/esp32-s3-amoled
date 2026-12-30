@@ -6,10 +6,10 @@ CROWN = np.array([1.2, 14.2, -2.5])
 
 def where(p):                                   # how thick the hair is at a point of the head, 0 to 1
     x, y, z = p.T; a = np.abs(x)
-    line = 11.4 - .012 * a ** 2 + .35 * np.sin(x * 1.7 + .6) - 7.0 * baby.ss(6.4, 9.0, a) * baby.ss(8, 3, z)  # the hairline, down to the ears
+    line = 11.8 - .012 * a ** 2 + .35 * np.sin(x * 1.7 + .6) - 6.0 * baby.ss(6.8, 9.0, a) * baby.ss(8, 3, z)  # the hairline, down to the ears
     line = np.where(z < 1.5, 1.5 - 6 * baby.ss(1.5, -2, z), line)
-    ear = (a > 7.9) & (y < 4.8) & (z < 5) & (z > -4.6) | (y < -1.5)
-    return baby.ss(-1.0, 2.0, y - line) * ~ear
+    ear = (a > 7.3) & (y < 4.8) & (z < 5) & (z > -5.5) | (y < -1.5)
+    return baby.ss(-1.0, 3.2, y - line) * ~ear
 
 
 def skin_of(rnd, count, thick):                 # roots on the skin, and a way to find the skin near a point
@@ -51,7 +51,7 @@ def follow(at, near, comb, long, turn, lift, steps, rise):      # each strand ru
 def grow(count, steps=9):
     rnd = np.random.default_rng(3)
     at, near = skin_of(rnd, count, lambda p: where(p) ** 1.5 * (.7 + .3 * np.sin(p[:, 0] * 2.3 + p[:, 2]) ** 2)); thick = where(at); m = len(at)
-    long = (1.1 + 1.5 * rnd.random(m) ** 2) * (.5 + .5 * thick) * np.where(np.abs(at[:, 0]) > 7, .5, 1)
+    long = (.9 + 1.0 * rnd.random(m) ** 2) * (.5 + .5 * thick) * np.where(np.abs(at[:, 0]) > 7, .5, 1)
     clump = np.sin(at @ np.array([[1.9, .7], [.4, 1.3], [1.1, -1.7]]) + [0, 2]) * .16
     turn = rnd.normal(0, .17, m) + clump[:, 0] + .25; lift = .10 + .22 * rnd.random(m) + .5 * np.maximum(clump[:, 1], 0)
-    return follow(at, near, lambda q: q - CROWN, long, turn, lift, steps, lambda s: np.sin(np.pi * min(1, s / steps * .8 + .1))), np.tile(np.linspace(.017, .004, steps), (m, 1)).astype('f4')
+    return follow(at, near, lambda q: q - CROWN, long, turn, lift, steps, lambda s: np.sin(np.pi * min(1, s / steps * .8 + .1))), np.tile(np.linspace(.012, .003, steps), (m, 1)).astype('f4')

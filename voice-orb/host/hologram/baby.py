@@ -43,44 +43,46 @@ def warp(p):
     q=p.copy()
     # fewer bones: the brow, the temples and the folds melt away
     for _ in range(26): q=q+(L@q-q)*SW[:,None]*.6
-    x,y,z=q.T.copy()
-    # large almond eyes: more wide than tall, the outer corner a little higher
+    # eyes of a real size, more wide than tall, the outer corner a little higher
     for e in EYE:
-        w=np.exp(-(((q-e)/[2.5,2.5,3.4])**2).sum(1)**1.5)[:,None]
-        q=q+(q-e)*w*[.50,.62,.48]
-        s=np.sign(e[0]); q[:,1]+=.03*s*(q[:,0]-e[0])*w[:,0]
-        # a full, smooth upper lid without a crease, and its fold over the inner corner
-        q[:,2]+=.75*g(q,e+[0,2.1,2.2],[3.0,1.0,2.8])+.35*g(q,e+[0,-1.75,2.2],[2.4,.6,2.5])+.5*g(q,e+[-s*1.9,.9,1.8],[1.0,1.8,2.5]); q[:,1]-=.05*g(q,e+[0,1.0,2.2],[2.2,.55,2.5])
-        w=g(q,[s*1.75,3.75,9.6],[.55,.6,1.6]); q[:,1]-=.10*w; q[:,2]+=.14*w
-    # no brow ridge, shallow sockets
-    q[:,2]-=.85*g(q,[0,6.0,11],[8.5,1.7,5])
-    for e in EYE: q[:,2]+=.7*g(q,e+[.12*e[0],.5,1.6],[2.9,2.5,5])
-    # nose: short, low and a little up
-    w=g(q,[0,.6,12],[2.5,3.4,2.6]); q[:,2]-=w*np.clip(q[:,2]-9.3,0,9)*.54; q[:,1]+=w*.35
-    w=g(q,[0,-.3,11],[2.6,1.5,3]); q[:,0]*=1-.04*w
-    # a low, soft bridge
-    q[:,2]-=.75*g(q,[0,3.0,11.4],[1.7,2.3,2.2])
-    # mouth: narrow and full, with corners that turn up a little
+        s=np.sign(e[0]); w=np.exp(-(((q-e)/[2.5,2.5,3.4])**2).sum(1)**1.5)[:,None]
+        q=q+(q-e)*w*[.22,.13,.16]+w*[s*.12,-.25,0]
+        q[:,1]+=.035*s*(q[:,0]-e[0])*w[:,0]
+    # no brow ridge; the sockets are filled
+    q[:,2]-=1.25*g(q,[0,5.5,11],[8.5,2.0,5])
+    for e in EYE: q[:,2]+=.75*g(q,e+[.12*e[0],-.2,1.6],[2.9,2.5,5])
+    # single lids: one full, smooth surface from the brow down to the lashes, and a fold over the inner corner
+    for e in EYE:
+        s=np.sign(e[0])
+        q[:,2]+=.42*g(q,e+[0,1.5,2.2],[3.0,1.0,2.8])+.45*g(q,e+[0,-1.7,2.2],[2.6,.7,2.5])+.55*g(q,e+[-s*1.9,.6,1.8],[1.0,1.8,2.5])
+        q[:,1]-=.20*g(q,e+[0,1.1,2.2],[2.6,.6,2.5])
+        w=g(q,[s*1.8,3.5,9.6],[.6,.6,1.6]); q[:,1]-=.14*w; q[:,2]+=.18*w
+    q[:,2]+=.12*g(q,[0,4.9,11],[2.2,1.3,3])
+    # nose: a short, low button with a soft bridge
+    w=g(q,[0,.6,12],[2.5,3.4,2.6]); q[:,2]-=w*np.clip(q[:,2]-9.3,0,9)*.56; q[:,1]+=w*.30
+    w=g(q,[0,-.3,11],[2.6,1.5,3]); q[:,0]*=1-.10*w
+    q[:,2]-=.45*g(q,[0,2.8,11.4],[1.7,2.0,2.2])
+    # mouth: small and full, with corners that turn up a little
     c=np.array([0,-3.45,10.8]); w=np.exp(-(((q-c)/[4.0,2.2,4])**2).sum(1)**1.5)
-    q[:,0]*=1-.33*w; q[:,1]=c[1]+(q[:,1]-c[1])*(1+.26*w); q[:,2]+=.55*g(q,[0,-3.5,11],[1.6,1.3,3])
-    for s in (1,-1): q[:,1]+=.42*g(q,[s*1.75,-3.45,10.4],[.75,.8,3])
-    # a jaw without corners, then round cheeks and a small chin
-    k=ss(-1.5,-8.5,q[:,1])*ss(-3,1,q[:,2]); q[:,0]*=1-.16*k
+    q[:,0]*=1-.50*w; q[:,1]=c[1]+(q[:,1]-c[1])*(1+.22*w)+.25*w; q[:,2]+=.75*g(q,[0,-3.4,11],[1.5,1.3,3])
+    for s in (1,-1): q[:,1]+=.34*g(q,[s*1.4,-3.3,10.4],[.6,.7,3])
+    # a jaw without corners, fat cheeks that hang low, a small round chin on a soft double chin
+    k=ss(-1.5,-8.5,q[:,1])*ss(-3,1,q[:,2]); q[:,0]*=1-.10*k
     for s in (1,-1):
-        c=[s*4.0,-3.1,8.4]; w=g(q,c,[2.7,3.0,3.8]); d=np.array([s*.55,-.05,.83]); q+=d*(w*1.6)[:,None]
-        c=[s*6.6,-2.6,4.5]; w=g(q,c,[2.8,4.2,4.5]); q[:,0]+=s*w*1.25
-    q[:,2]+=.45*g(q,[0,-7.2,9.5],[1.7,1.2,3]); q[:,1]+=.55*g(q,[0,-8.6,8],[4,1.6,4])
-    # the face is short, the skull is large
-    y=q[:,1]; q[:,1]=np.where(y<3,3+(y-3)*.83,y)
+        c=[s*4.3,-3.0,8.2]; w=g(q,c,[2.9,3.2,3.8]); q+=np.array([s*.6,-.12,.80])*(w*1.55)[:,None]
+        c=[s*6.8,-3.6,4.5]; w=g(q,c,[3.0,4.0,5]); q[:,0]+=s*w*1.55
+    q[:,2]+=.55*g(q,[0,-7.0,9.5],[1.6,1.1,3]); q[:,1]+=.6*g(q,[0,-8.6,8],[4,1.6,4])
+    q[:,2]+=1.9*g(q,[0,-10.2,6],[6,1.7,4])
+    # the face is short, the skull is large but no balloon
+    y=q[:,1]; q[:,1]=np.where(y<3,3+(y-3)*.82,y)
     y=q[:,1]; k=ss(-1,9.5,y)*(1-.9*(np.abs(q[:,0])>9.6)*(q[:,1]<4)); k=np.maximum(k,ss(4,-6,q[:,2])*ss(-7,2,y)*.7)
-    c=np.array([0,3.4,-.5]); q=c+(q-c)*(1+k[:,None]*np.array([.115,.115,.10]))
-    for s in (1,-1): q[:,0]+=s*.55*g(q,[s*8.2,5.2,4.5],[3,3.2,4.5])
-    q[:,2]+=.75*g(q,[0,9.0,9.5],[6.5,4.2,6])
+    c=np.array([0,3.4,-.5]); q=c+(q-c)*(1+k[:,None]*np.array([.075,.075,.09]))
+    q[:,2]+=.8*g(q,[0,9.0,9.5],[6.5,4.2,6])
     for _ in range(14): q=q+(L@q-q)*SW[:,None]*.6
     # small ears, close to the head
-    for s in (1,-1): w=g(q,[s*9.8,.6,-.5],[1.5,3.6,3]); q[:,0]-=s*w*.75; q[:,1]=.8+(q[:,1]-.8)*(1-.14*w)
-    # a small neck
-    k=ss(-6.5,-11,q[:,1])*ss(9.5,4,q[:,2]); q[:,0]*=1-.40*k; q[:,2]=np.where(True,-1+(q[:,2]+1)*(1-.28*k),0)
+    for s in (1,-1): w=g(q,[s*9.8,.6,-.5],[1.5,3.6,3]); q[:,0]-=s*w*.45; q[:,1]=.6+(q[:,1]-.6)*(1-.10*w)
+    # hardly any neck: the head sits on small shoulders
+    y=q[:,1]; q[:,1]=np.where(y<-7.6,-7.6+(y+7.6)*.62,y); k=ss(-8.2,-11.5,q[:,1]); q[:,0]*=1+.75*k; q[:,2]-=1.0*k
     return q
 def head(e={},look=(0,0)):
     p=B.copy()

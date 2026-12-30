@@ -205,7 +205,8 @@ not the default because OpenAI switches it off on 6 January 2027.
   simplified and written Cantonese) and Japanese kana. Other scripts are spoken only.
 - "Standard speed" during a hands-free chat: the live connection was refused. The reason
   shows for a few seconds at the start of the chat. It tries again after 10 minutes.
-- A chat starts or ends turns by itself in a noisy place: use hold to talk there.
+- It stays in listening, or answers nobody, in a noisy place: fans, taps and clatter should not do
+  that, but it cannot tell a television or other people from you. Use hold to talk there.
 - Anything else: the serial monitor at 115200 prints how long each step took.
 
 ## Build it in the Arduino IDE

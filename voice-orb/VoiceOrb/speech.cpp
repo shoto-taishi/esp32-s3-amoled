@@ -180,30 +180,93 @@ bool Chunker::next(std::string &out, bool finished) {
   }
 }
 
+// How much the last 40 ms repeat themselves, 0 to 1, at the periods of a voice (70 to 400 Hz).
+float Vad::pitch() const {
+  constexpr int FIRST = 10;
+  const float *now = past_ + LAST;
+  float e0 = 1, best = 0, r[LAST + 1];
+  for (int i = 0; i < WINDOW; i++) e0 += now[i] * now[i];
+  float e = 1;
+  for (int i = 0; i < WINDOW; i++) e += now[i - FIRST + 1] * now[i - FIRST + 1];
+  for (int lag = FIRST - 1; lag <= LAST; lag++) {
+    if (lag >= FIRST) e += now[-lag] * now[-lag] - now[WINDOW - lag] * now[WINDOW - lag];
+    float x = 0;
+    for (int i = 0; i < WINDOW; i++) x += now[i] * now[i - lag];
+    r[lag] = x / sqrtf(e0 * (e > 1 ? e : 1));
+  }
+  // Only a peak counts: rumble is alike at every short period.
+  for (int lag = FIRST; lag < LAST; lag++)
+    if (r[lag] > best && r[lag] >= r[lag - 1] && r[lag] >= r[lag + 1]) best = r[lag];
+  return best;
+}
+
 Vad::State Vad::run(const int16_t *p, size_t n) {
-  int64_t e = 0, m = 0;
-  for (size_t i = 0; i < n; i++) { m += p[i]; e += (int32_t)p[i] * p[i]; }
-  const float mean = (float)m / n, power = (float)e / n - mean * mean;
-  loud_ = sqrtf(power > 1 ? power : 1);
+  // Down to 4 kHz without the rumble below a voice. That is where a pitch shows best.
+  const size_t k = n / 6;
+  memmove(past_, past_ + k, (WINDOW + LAST - k) * sizeof(float));
+  float e = 0;
+  for (size_t i = 0, w = WINDOW + LAST - k; w < WINDOW + LAST; w++) {
+    float s = 0;
+    for (int j = 0; j < 6; j++, i++) {
+      if (floor_ < 0 && !i) before_ = p[0];     // the codec's offset
+      rumble_ = .974f * (rumble_ + p[i] - before_);     // 100 Hz
+      before_ = p[i];
+      soft_ += .4f * (rumble_ - soft_);
+      s += soft_;
+      e += rumble_ * rumble_;
+    }
+    past_[w] = s / 6;
+  }
+  loud_ = sqrtf(e / n > 1 ? e / n : 1);
   const float db = 20 * log10f(loud_);
-  if (floor_ < 0) floor_ = db < 45 ? db : 45;   // may start in the middle of a word
-  // The room's noise: follow it down fast and up slowly, slower still during speech.
-  if (db < floor_) floor_ += (db - floor_) * .1f;
-  else floor_ += state_ == Talking ? .004f : .02f;
-  const float gate = floor_ + 10 > 34 ? floor_ + 10 : 34;     // 34 dB is a level of 50
-  hot_ = db > gate - 4;
+  if (floor_ < 0) { floor_ = smooth_ = part_ = db < 45 ? db : 45; for (auto &l : low_) l = floor_; }      // may start in the middle of a word
+  // The room's noise is the quietest moment of the last seconds: even fast speech has gaps.
+  smooth_ += (db - smooth_) * .25f;
+  if (smooth_ < part_) part_ = smooth_;
+  if (++inPart_ >= PART) { low_[parts_++ % ROOM] = part_; part_ = smooth_; inPart_ = 0; }
+  float low = part_;
+  for (auto l : low_) if (l < low) low = l;
+  floor_ = low;
+  const float gate = floor_ + OVER > 34 ? floor_ + OVER : 34;             // 34 dB is a level of 50
+  const float tone = db > gate - 3 ? pitch() : 0;
+  const bool voice = db > gate && tone > PITCH;
+  sinceVoice_ = tone > KEEP ? 0 : sinceVoice_ + 1;
+  // What stays much quieter than the voice that began is something else: see faint_.
+  if (voice) voice_ += (smooth_ - voice_) * (smooth_ > voice_ ? .2f : .01f);
+  hot_ = db > gate - GIVE && sinceVoice_ < HOLD;
   if (state_ == Waiting) {
-    score_ += db > gate ? 1 : -1;
+    score_ += voice ? 2 : -1;
     if (score_ < 0) score_ = 0;
-    if (score_ >= START) { state_ = Talking; quiet_ = 0; voiced_ = START; }
+    if (score_ >= START) { state_ = Talking; voice_ = smooth_; quiet_ = faint_ = 0; voiced_ = START / 2; }
   } else if (state_ == Talking) {
-    if (hot_) { quiet_ = 0; voiced_++; }
-    else if (++quiet_ >= STOP) {
+    voiced_ += tone > PITCH;
+    quiet_ = hot_ ? 0 : quiet_ + 1;
+    faint_ = hot_ && smooth_ > voice_ - DROP ? 0 : faint_ + 1;
+    if (quiet_ >= STOP || faint_ >= FAINT) {
       state_ = voiced_ >= LEAST ? Done : Waiting;             // a click or a cough is not a question
       score_ = 0;
     }
   }
   return state_;
+}
+
+void Flow::write(const int16_t *p, size_t n, bool talking) {
+  for (size_t i = 0; i < n; i++) buf_[in_++ % size_] = p[i];
+  if (in_ - out_ > size_) out_ = in_ - size_;
+  if (talking) { open_ = in_; due_ = 0; return; }
+  due_ = due_ + n < MOST ? due_ + n : MOST;
+  if (out_ >= open_ && in_ - out_ > BEFORE) out_ = in_ - BEFORE;
+}
+size_t Flow::read(int16_t *p, size_t n) {
+  if (open_ > out_) {
+    if (n > open_ - out_) n = open_ - out_;
+    for (size_t i = 0; i < n; i++) p[i] = buf_[out_++ % size_];
+    return n;
+  }
+  if (n > due_) n = due_;
+  due_ -= n;
+  memset(p, 0, n * 2);
+  return n;
 }
 
 void Lift::run(int16_t *p, size_t n, bool talking, float level) {

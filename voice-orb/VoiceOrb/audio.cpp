@@ -33,9 +33,8 @@ struct Guard { Guard() { xSemaphoreTake(lock, portMAX_DELAY); } ~Guard() { xSema
 static SemaphoreHandle_t recLock;                               // also guards the next few
 static Vad vad;
 static bool waiting = false;                                    // recording until somebody has spoken
-static int16_t *flow;                                           // the mic as a stream
+static Flow flow;                                               // the mic as a stream
 static constexpr uint32_t FLOW = RATE * 12;
-static uint32_t flowIn = 0, flowOut = 0;
 static bool flowing = false;
 static volatile uint32_t lastSound = 0;
 static volatile bool ampOn = false;
@@ -129,16 +128,15 @@ static void micTask(void *) {
     if (recording && count + n <= MAX_SAMPLES) {
       memcpy(takes[take] + count, low, n * 2);
       count = count + n;
-      if (waiting && vad.state() == Vad::Waiting && count >= 16000) {     // keep the last 0.4 s, for the first sound of a word
-        memmove(takes[take], takes[take] + count - 6400, 6400 * 2);
-        count = 6400;
+      if (waiting && vad.state() == Vad::Waiting && count >= 16000) {     // keep the last 0.6 s, for the first sound of a word
+        memmove(takes[take], takes[take] + count - 9600, 9600 * 2);
+        count = 9600;
       }
     }
     if (flowing) {
       if (vad.state() == Vad::Done) vad.restart();
       lift.run(mono, BLOCK, vad.state() == Vad::Talking, vad.loud());
-      for (int i = 0; i < BLOCK; i++) flow[flowIn++ % FLOW] = mono[i];
-      if (flowIn - flowOut > FLOW) flowOut = flowIn - FLOW;
+      flow.write(mono, BLOCK, vad.state() == Vad::Talking);
     }
     xSemaphoreGive(recLock);
   }
@@ -199,8 +197,9 @@ bool begin() {
   recLock = xSemaphoreCreateMutex();
   for (auto &t : takes) t = (int16_t *)ps_malloc(MAX_SAMPLES * 2);
   ring = (int16_t *)ps_malloc(RING * 2);
-  flow = (int16_t *)ps_malloc(FLOW * 2);
-  if (!takes[0] || !takes[1] || !ring || !flow) return false;
+  int16_t *f = (int16_t *)ps_malloc(FLOW * 2);
+  if (!takes[0] || !takes[1] || !ring || !f) return false;
+  flow.begin(f, FLOW);
   if (!startBus()) return false;    // the codec needs the master clock before it is set up
   delay(10);
   return startCodec();
@@ -238,14 +237,13 @@ bool sounding() { return written != played || (ampOn && millis() - lastSound < 3
 
 void stream(bool on) {
   xSemaphoreTake(recLock, portMAX_DELAY);
-  if (on && !flowing) { flowIn = flowOut = 0; vad.restart(); }
+  if (on && !flowing) { flow.clear(); vad.restart(); }
   flowing = on;
   xSemaphoreGive(recLock);
 }
 size_t streamed(int16_t *pcm, size_t n) {
   xSemaphoreTake(recLock, portMAX_DELAY);
-  if (n > flowIn - flowOut) n = flowIn - flowOut;
-  for (size_t i = 0; i < n; i++) pcm[i] = flow[flowOut++ % FLOW];
+  n = flow.read(pcm, n);
   xSemaphoreGive(recLock);
   return n;
 }

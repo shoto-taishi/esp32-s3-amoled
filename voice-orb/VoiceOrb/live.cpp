@@ -24,8 +24,9 @@ int Live::open(const Settings &s, const History &past, bool connected, bool bare
     // Only some companies write down what the caller said, and the others refuse the question.
     b += ",\"output_modalities\":[\"audio\"],\"audio\":{\"input\":{\"format\":{\"type\":\"audio/pcm\",\"rate\":24000},"
          "\"turn_detection\":{\"type\":\"server_vad\"";
-    if (starts(s.live, "openai/")) b += ",\"silence_duration_ms\":400";       // the usual 500 only adds waiting
-    b += "}";
+    // The usual 500 ms only adds waiting, and the usual threshold of 0.5 takes more noise for a voice.
+    if (starts(s.live, "openai/")) b += ",\"silence_duration_ms\":400,\"threshold\":0.6},\"noise_reduction\":{\"type\":\"far_field\"}";
+    else b += "}";
     if (hears(s)) b += ",\"transcription\":{}";
     b += "},\"output\":{\"format\":{\"type\":\"audio/pcm\",\"rate\":24000}";
     if (!voice.empty()) b += ",\"voice\":" + quoted(voice);

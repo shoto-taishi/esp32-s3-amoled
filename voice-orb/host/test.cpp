@@ -321,6 +321,15 @@ int main() {
     { Vad v; d = 0; spoken(v, 0, 1000, 20, d); spoken(v, 4000, 100, 20, d); spoken(v, 0, 2000, 20, d); CHECK(d == 0); }
     { Vad v; d = 0; spoken(v, 1500, 1000, 20, d); spoken(v, 0, 700, 20, d); CHECK(d == 1); }     // talking from the very start
     { Vad v; d = 0; spoken(v, 0, 1000, 20, d); spoken(v, 0, 60000, 500, d); d = 0; spoken(v, 0, 5000, 500, d); CHECK(d == 0); spoken(v, 4000, 1000, 500, d); spoken(v, 0, 700, 500, d); CHECK(d == 1); }  // a fan starts
+    { Vad v; d = 0; spoken(v, 0, 3000, 20, d); spoken(v, 2000, 1000, 20, d); spoken(v, 2000, 500, 900, d); CHECK(d == 0); spoken(v, 0, 1200, 900, d); CHECK(d == 1); spoken(v, 0, 9000, 900, d); CHECK(d == 1 && v.state() == Vad::Waiting); }   // noise starts while somebody talks
+    { // On the way to a live conversation the room is silent, and the first word is whole
+      std::vector<int16_t> ring(24000 * 2), all; Flow f; f.begin(ring.data(), ring.size()); f.clear(); int16_t in[240], out[960]; int now = 0;
+      auto feed = [&](int blocks, bool talking) { for (int k = 0; k < blocks; k++) { for (auto &x : in) x = (int16_t)(1 + now++ % 30000); f.write(in, 240, talking); size_t n; while ((n = f.read(out, 960))) all.insert(all.end(), out, out + n); } };
+      feed(300, false); CHECK(all.size() == 72000 && *std::max_element(all.begin(), all.end()) == 0);
+      all.clear(); const int from = now; feed(100, true); CHECK(all.size() == 24000 + 14400 && all[0] == 1 + (from - 14400) % 30000);
+      bool whole = true; for (size_t i = 1; i < all.size(); i++) whole &= all[i] == all[i - 1] + 1 || all[i] == 1; CHECK(whole);
+      all.clear(); feed(100, false); CHECK(all.size() == 24000 && *std::max_element(all.begin(), all.end()) == 0);
+    }
     Lift l; int16_t b[240]; int pk = 0; for (int k = 0; k < 600; k++) { for (int i = 0; i < 240; i++) b[i] = (int16_t)(700 * sinf(i * .2f)); l.run(b, 240, true, 500); pk = 0; for (auto x : b) pk = std::max(pk, abs(x)); }
     printf("  lifted 700 to %d\n", pk); CHECK(pk > 4000 && pk < 6000);
   }

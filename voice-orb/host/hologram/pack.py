@@ -22,9 +22,9 @@ def picture(side, name):
     g = g.reshape(FH, 2, FW, 2).mean((1, 3))
     v = np.clip((g - .045) * 1.15, 0, 1) ** 1.45 * 1.25
     y = np.arange(FH)[:, None] / FH
-    if APE:                                     # dark skin: more light, and the shoulders fade to the sides
-        x = np.abs(np.arange(FW) + .5 - FW / 2) / (FW / 2)
-        v = v * 1.3 * (1 - np.clip((x - .66) / .32, 0, 1) * np.clip((y - .62) / .12, 0, 1))
+    x = np.abs(np.arange(FW) + .5 - FW / 2) / (FW / 2)            # the shoulders fade to the sides
+    v = v * (1 - np.clip((x - .66) / .32, 0, 1) * np.clip((y - (.62 if APE else .78)) / .12, 0, 1))
+    if APE: v = v * 1.3                         # dark skin: more light
     v = v * (1 - np.clip((y - (.85 if APE else .80)) / (.14 if APE else .18), 0, 1)) ** 1.3          # the neck fades away
     return np.clip(v * 255 + .5, 0, 255).astype(int)
 

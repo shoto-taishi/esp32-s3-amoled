@@ -5,7 +5,7 @@ import bpy,os,sys,math,json,numpy as np
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import baby
 APE=os.environ.get('WHO')=='gorilla'
 if APE: import gorilla; baby.warp=gorilla.warp
-HAIR=int(os.environ.get('HAIR',34000))
+HAIR=int(os.environ.get('HAIR',18000))
 S=bpy.context.scene
 bpy.ops.wm.read_factory_settings(use_empty=True); S=bpy.context.scene
 S.render.engine='CYCLES'; S.cycles.device='CPU'; S.cycles.use_denoising=True
@@ -36,7 +36,7 @@ def simple(name,col,rough,**k):
 def eye():
     m,n,l=mat('eye'); b=n['Principled BSDF']; setp(b,Roughness=.04,Specular_IOR_Level=.7,Coat_Weight=1,Coat_Roughness=.02)
     a=n.new('ShaderNodeVertexColor'); a.layer_name='tone'; l.new(a.outputs[0],b.inputs['Base Color'])
-    if APE: gl=n.new('ShaderNodeAttribute'); gl.attribute_name='glint'; b.inputs['Emission Color'].default_value=(1,1,1,1); l.new(gl.outputs['Fac'],b.inputs['Emission Strength'])
+    gl=n.new('ShaderNodeAttribute'); gl.attribute_name='glint'; b.inputs['Emission Color'].default_value=(1,1,1,1); l.new(gl.outputs['Fac'],b.inputs['Emission Strength'])
     return m
 KEEP={'M_Face':0,'M_BackHead':0,'M_GumsTongue':1,'M_Teeth':5,'M_ScleraLeft':2,'M_ScleraRight':2,'M_IrisLeft':2,'M_IrisRight':2,'M_EyeLashes':3,'M_LacrimalFluid':4}
 lash,ln,ll=mat('lash'); lb=ln['Principled BSDF']; setp(lb,Base_Color=(.03,.02,.02,1),Roughness=.6,Alpha=.16)
@@ -62,23 +62,23 @@ def mix(w,c):
 for s in (1,-1):
     mix(.55*g(P,[s*5.2,-1.6,9],[2.6,2.2,4]),[.88,.38,.31])
     # thin baby eyebrows
-    bx=s*P[:,0]; arc=5.95+.32*np.exp(-((bx-4.3)/2)**2); w=np.exp(-((P[:,1]-arc)/.34)**2)*baby.ss(1.4,2.4,bx)*baby.ss(6.6,5,bx)*(P[:,2]>5); mix(.5*w,[.10,.06,.045])
+    bx=s*P[:,0]; arc=5.95+.32*np.exp(-((bx-4.3)/2)**2); w=np.exp(-((P[:,1]-arc)/.34)**2)*baby.ss(1.4,2.4,bx)*baby.ss(6.6,5,bx)*(P[:,2]>5); mix(.42*w,[.10,.06,.045])
 mix(.4*g(P,[0,.0,13],[1.6,1.2,2]),[.85,.36,.30])
 def lips():
     x,y=np.abs(P[:,0]),P[:,1]+3.4+.10*baby.ss(1.5,2.6,np.abs(P[:,0]))
-    k=np.sqrt(np.clip(1-(x/2.65)**2,0,1)); hi=(.66-.10*np.exp(-(x/.35)**2)+.05*np.exp(-((x-.7)/.4)**2))*k**1.1; lo=1.10*k
+    k=np.sqrt(np.clip(1-(x/2.65)**2,0,1)); hi=(.66-.10*np.exp(-(x/.35)**2)+.05*np.exp(-((x-.7)/.4)**2))*k**1.1; lo=1.0*k**.55
     d=np.where(y>0,y/(hi+1e-3),-y/(lo+1e-3)); return (1-baby.ss(.8,1.12,d))*(P[:,2]>8)*(x<2.65)
 for s in (1,-1): mix(.6*g(P,[s*3.3,3.9,10.5],[3.4,2.4,4]),[.93,.70,.57])
 mix(.75*lips(),[.80,.30,.28])
-import hair; mix(.68*hair.where(baby.warp(P)),[.16,.10,.075])
-E0=baby.EYE
+import hair; mix(.30*hair.where(baby.warp(P)),[.16,.10,.075])
+E0=baby.EYE; white=np.zeros(len(P))
 for lo,hi,e in ((21451,23021,E0[0]),(23021,24591,E0[1])):
     q=P[lo:hi]-e; rr=np.hypot(q[:,0],q[:,1]); front=q[:,2]>0
-    col=np.tile([.93,.91,.90],(hi-lo,1)); a=np.arctan2(q[:,1],q[:,0])
-    iris=front&(rr<1.03); f=.75+.25*np.sin(a*23+3*np.sin(a*7)); t=np.clip(rr/1.03,0,1)
+    col=np.tile([.97,.96,.95],(hi-lo,1)); a=np.arctan2(q[:,1],q[:,0])
+    iris=front&(rr<.76); f=.75+.25*np.sin(a*23+3*np.sin(a*7)); t=np.clip(rr/.76,0,1)
     ic=np.array([.12,.052,.022])*f[:,None]*(0.75+.8*(1-np.abs(t-.62)/.62))[:,None]; ic*=(1-.75*baby.ss(.84,1,t))[:,None]
-    col[iris]=ic[iris]; col[front&(rr<.42)]=[.004]*3
-    tone[lo:hi]=col
+    col[iris]=ic[iris]; col[front&(rr<.33)]=[.004]*3
+    tone[lo:hi]=col; white[lo:hi]=.2*(front&(rr>.80))       # the whites stay bright under the lids
 if APE: tone=gorilla.tones(P)
 # around the eyes and the mouth the skin is a thin sheet, where light inside it would get lost
 deep=.5*np.clip(1-1.6*(g(P,[3.3,3.7,10],[3.6,2.6,5])+g(P,[-3.3,3.7,10],[3.6,2.6,5])+g(P,[0,-3.6,11],[4.2,3.2,5])),0,1)
@@ -87,14 +87,14 @@ for me in parts:
     ca=me.color_attributes.new('tone','FLOAT_COLOR','POINT'); ca.data.foreach_set('color',np.c_[tone,np.ones(len(B))][used].ravel())
     ra=me.attributes.new('rest','FLOAT_VECTOR','POINT'); ra.data.foreach_set('vector',B[used].ravel())
     me.attributes.new('deep','FLOAT','POINT').data.foreach_set('value',deep[used])
-    if APE: me.attributes.new('glint','FLOAT','POINT').data.foreach_set('value',gorilla.glint(P)[used])
+    me.attributes.new('glint','FLOAT','POINT').data.foreach_set('value',(gorilla.glint(P) if APE else white)[used])
     ob=bpy.data.objects.new('h',me); S.collection.objects.link(ob)
     sd=ob.modifiers.new('s','SUBSURF'); sd.levels=sd.render_levels=1; ob.parent=rig
     ob.rotation_euler=(math.pi/2,0,0)           # head is y up, z to the viewer; Blender's z is up
 # short black baby hair
 hm,hn,hl=mat('hair'); setp(hn['Principled BSDF'],Base_Color=(.022,.016,.013,1),Roughness=.33,Specular_IOR_Level=.6)
 if APE: setp(hn['Principled BSDF'],Base_Color=(.030,.023,.020,1),Roughness=.36)
-hp,hw=gorilla.fur(HAIR*3) if APE else hair.grow(HAIR); hc=bpy.data.hair_curves.new('hair'); hc.add_curves([hp.shape[1]]*len(hp)); hc.materials.append(hm)
+hp,hw=gorilla.fur(102000) if APE else hair.grow(HAIR); hc=bpy.data.hair_curves.new('hair'); hc.add_curves([hp.shape[1]]*len(hp)); hc.materials.append(hm)
 hc.attributes['position'].data.foreach_set('vector',hp.ravel()); hc.attributes.new('radius','FLOAT','POINT').data.foreach_set('value',hw.ravel())
 ho=bpy.data.objects.new('hair',hc); S.collection.objects.link(ho); ho.parent=rig; ho.rotation_euler=(math.pi/2,0,0)
 def light(loc,size,power,col=(1,1,1)):
@@ -104,17 +104,17 @@ def light(loc,size,power,col=(1,1,1)):
 if APE:
     for k in gorilla.LIGHTS: light(*k)
 else:
-    light((-22,-46,30),13,15000)       # key, upper left
+    light((-22,-50,24),18,13000)       # key, upper left
     light((44,-30,2),24,1500)          # fill
     light((-40,22,12),26,10500)        # rims
     light((40,24,14),26,15000)
     light((0,20,48),18,8000)
-    light((-10,-70,9),10,6500)           # soft, from the front: opens the eyes
+    light((-10,-70,9),14,9500)           # soft, from the front: opens the eyes
 w=bpy.data.worlds.new('w'); S.world=w; w.use_nodes=True; w.node_tree.nodes['Background'].inputs[1].default_value=.02
 cam=bpy.data.cameras.new('c'); co=bpy.data.objects.new('c',cam); S.collection.objects.link(co); S.camera=co
 cam.type='PERSP'; cam.lens=110; cam.sensor_width=36; co.location=(0,-108,3.4); co.rotation_euler=(math.pi/2,0,0)
 def pose(e,look=(0,0),yaw=0,pitch=0,open_eyes=True):
-    e={**gorilla.FACE,**e} if APE else {'eyeWide_L':1.1,'eyeWide_R':1.1,'browInnerUp_L':.3,'browInnerUp_R':.3,'mouthSmile_L':.5,'mouthSmile_R':.5,'cheekSquint_L':.1,'cheekSquint_R':.1,**e}
+    e={**gorilla.FACE,**e} if APE else {'eyeWide_L':.45,'eyeWide_R':.45,'browInnerUp_L':.3,'browInnerUp_R':.3,'mouthSmile_L':.35,'mouthSmile_R':.35,'cheekSquint_L':.1,'cheekSquint_R':.1,**e}
     p=baby.head(e,look); q=p[used].copy()
     # the eyeballs turn towards where it looks
     for lo,hi,c in ((21451,23021,E0[0]),(23021,24591,E0[1])):
