@@ -72,11 +72,11 @@ int main(int, char **v) {
   { talk.clear(); page("p8", [&](Picker &p, Settings &) { p.openStory(1); }); }
   page("l1", [&](Picker &p, Settings &s) { p.openMenu(1); p.touch(true, 100, 400, 1, s); p.touch(true, 100, 100, 300, s); p.touch(false, 0, 0, 600, s); p.touch(true, 100, 440, 1000, s); p.touch(true, 100, 200, 1300, s); p.touch(false, 0, 0, 1600, s); });
   page("l2", [&](Picker &p, Settings &s) { s.look = "pet"; p.openMenu(1); for (int y = 90; y < 440 && p.list() != Picker::Style; y += 20) { p.openMenu(1); p.touch(true, 100, 400, 1, s); p.touch(true, 100, 100, 300, s); p.touch(false, 0, 0, 600, s); p.touch(true, 100, 440, 1000, s); p.touch(true, 100, 90, 1300, s); p.touch(false, 0, 0, 1600, s); tap(p, s, y); } });
-  for (int face = 0; face < 4; face++) for (auto &s : all) {
+  for (int face = 0; face < 5; face++) for (auto &s : all) {
     Screen sc; sc.begin(lut);
     View w; w.face = (Face)face; w.time = "21:17"; w.cost = "$0.012"; w.context = "1.2K ctx"; w.mode = s.m; w.level = s.level; w.caption = s.cap; w.note = s.note; w.volume = s.vol; w.battery = s.bat; w.charging = s.bat == 64; w.full = s.name == std::string("full"); w.ring = w.charging || w.full;
     if (s.m == Mode::Setup) { w.codeSize = 29; w.code.resize(841); for (int i = 0; i < 841; i++) w.code[i] = (i * 7919 >> 4) & 1; }
     for (int i = 0; i < 60; i++) sc.frame(w, .033f);
-    save(sc, (std::string(face == 1 ? "eye-" : face == 2 ? "pet-" : face == 3 ? "holo-" : "") + s.name).c_str());
+    save(sc, (std::string(face == 1 ? "eye-" : face == 2 ? "pet-" : face == 3 ? "holo-" : face == 4 ? "ape-" : "") + s.name).c_str());
   }
 }

@@ -22,7 +22,7 @@ struct Settings {
   std::string nets;                             // more Wi-Fi networks: see known.h
   std::string clock = "HKT-8";                  // time zone, or "hand" for a time set by hand
   std::string keep = "on";                      // the history: "on" or "off"
-  std::string look = "orb";                     // "orb", "eye", "pet" or "holo"
+  std::string look = "orb";                     // "orb", "eye", "pet", "holo" or "ape"
   std::string wifi;                             // the network to try first; empty: the strongest
   static const char *const DEFAULT_PROMPT;
 };

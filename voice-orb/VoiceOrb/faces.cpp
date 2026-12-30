@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "head.h"
 #include "ui.h"
 
 namespace ui {
@@ -330,17 +329,17 @@ static void unpack(Bits &in, uint8_t *out, int w, int h, const uint8_t *under, i
   }
 }
 
-Ghost::Ghost() {
-  constexpr int EYE_SIZE = HEAD_EYES.w * HEAD_EYES.h, MOUTH_SIZE = HEAD_MOUTH.w * HEAD_MOUTH.h, SIZE = FW * FH;
+Ghost::Ghost(const Head &h) : head(h) {
+  const int EYE_SIZE = head.eyes.w * head.eyes.h, MOUTH_SIZE = head.mouth.w * head.mouth.h, SIZE = FW * FH;
   all_ = (uint8_t *)malloc(SIDES * (SIZE + EYES * EYE_SIZE + MOUTHS * MOUTH_SIZE) + 4 * SIZE + WIDE * 40);
   if (!all_) return;
   uint8_t *p = all_;
   auto take = [&p](int n) { uint8_t *q = p; p += n; return q; };
-  Bits in{HEAD_DATA, HEAD_DATA + sizeof HEAD_DATA};
+  Bits in{head.data, head.data + head.size};
   for (Side &s : side_) {
     unpack(in, s.whole = take(SIZE), FW, FH, nullptr, 0);
-    for (auto &e : s.eyes) unpack(in, e = take(EYE_SIZE), HEAD_EYES.w, HEAD_EYES.h, s.whole + HEAD_EYES.y * FW + HEAD_EYES.x, FW);
-    for (auto &m : s.mouth) unpack(in, m = take(MOUTH_SIZE), HEAD_MOUTH.w, HEAD_MOUTH.h, s.whole + HEAD_MOUTH.y * FW + HEAD_MOUTH.x, FW);
+    for (auto &e : s.eyes) unpack(in, e = take(EYE_SIZE), head.eyes.w, head.eyes.h, s.whole + head.eyes.y * FW + head.eyes.x, FW);
+    for (auto &m : s.mouth) unpack(in, m = take(MOUTH_SIZE), head.mouth.w, head.mouth.h, s.whole + head.mouth.y * FW + head.mouth.x, FW);
   }
   work_[0] = take(SIZE); work_[1] = take(SIZE); move_[0] = (int8_t *)take(SIZE); move_[1] = (int8_t *)take(SIZE); base_ = take(WIDE * 40);
   for (int y = 0; y < 40; y++) for (int x = 0; x < WIDE; x++) {
@@ -363,10 +362,10 @@ void Ghost::lay(int k) {
       else for (int x = 0; x < r.w; x++) w[o + x] = (uint8_t)(p[x] + ((q[x] - p[x]) * f >> 8));
     }
   };
-  if (shut_ > 0) { const int i = shut_ >= 1; patch(HEAD_EYES, i ? s.eyes[0] : nullptr, s.eyes[i], (int)((shut_ - i) * 256)); }
-  else patch(HEAD_EYES, nullptr, s.eyes[eyes_], (int)(stare_ * 256));
-  if (sad_ > .02f) patch(HEAD_MOUTH, nullptr, s.mouth[3], (int)(sad_ * 256));
-  else { const int i = open_ >= 2 ? 2 : open_ >= 1; patch(HEAD_MOUTH, i ? s.mouth[i - 1] : nullptr, s.mouth[i], (int)((open_ - i) * 256)); }
+  if (shut_ > 0) { const int i = shut_ >= 1; patch(head.eyes, i ? s.eyes[0] : nullptr, s.eyes[i], (int)((shut_ - i) * 256)); }
+  else patch(head.eyes, nullptr, s.eyes[eyes_], (int)(stare_ * 256));
+  if (sad_ > .02f) patch(head.mouth, nullptr, s.mouth[3], (int)(sad_ * 256));
+  else { const int i = open_ >= 2 ? 2 : open_ >= 1; patch(head.mouth, i ? s.mouth[i - 1] : nullptr, s.mouth[i], (int)((open_ - i) * 256)); }
 }
 
 void Ghost::frame(Mode m, float level, float dt) {
@@ -411,7 +410,7 @@ void Ghost::frame(Mode m, float level, float dt) {
   if (at_[0] != side) for (int k = 0; k < 2; k++) {
     at_[k] = side + k;
     memcpy(work_[k], side_[side + k].whole, FW * FH);
-    const int8_t *grid = HEAD_MOVES[side + k];  // one number for 4 x 4 pixels: smooth it
+    const int8_t *grid = head.moves + (side + k) * head.step;  // one number for 4 x 4 pixels: smooth it
     constexpr int G = 4, GW = FW / G + 1;
     for (int y = 0; y < FH; y++) for (int gx = 0, v = y % G; gx < FW / G; gx++) {
       const int8_t *c = grid + y / G * GW + gx;

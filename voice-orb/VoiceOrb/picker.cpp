@@ -55,7 +55,8 @@ static const std::vector<Picker::Option> LISTS[Picker::KINDS] = {
     {{"Orb", "Rings of light", nullptr, nullptr, true},
      {"Red eye", "A calm lens, always watching", "eye", "", true},
      {"Pixel pet", "A little fox. Naps when bored", "pet", "", true},
-     {"Hologram", "A baby's head, made of light", "holo", "", true}}};
+     {"Hologram baby", "Made of light. Looks at you", "holo", "", true},
+     {"Hologram gorilla", "A silverback, made of light", "ape", "", true}}};
 static const char *const TITLES[] = {"Hands-free", "Chat", "Voice", "Voice for Chinese", "Clock", "History", "Look"};
 struct Place { std::string Settings::*model, Settings::*voice; };
 static const Place PLACES[] = {{&Settings::live, &Settings::liveVoice}, {&Settings::chat, nullptr},

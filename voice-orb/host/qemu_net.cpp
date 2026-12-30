@@ -119,7 +119,7 @@ bool __wrap__ZN6portal4loadER8Settings(Settings &s) {
   return true;
 #endif
 #ifdef LOOK_TEST
-  s.look = LOOK_TEST == 1 ? "eye" : LOOK_TEST == 2 ? "pet" : "holo";
+  s.look = LOOK_TEST == 1 ? "eye" : LOOK_TEST == 2 ? "pet" : LOOK_TEST == 3 ? "holo" : "ape";
 #endif
   s.ssid = "emu"; s.key = "sk-or-test"; s.speak = "hexgrad/kokoro-82m"; s.voice = "af_heart";
 #ifdef ROAM_TEST

@@ -52,11 +52,20 @@ class Pet {
 
 // Pictures of a 3D head, seen from nine sides, with other eyes and mouths to lay over them. What
 // is between two sides is made by bending both pictures towards each other. See host/hologram/.
+struct HeadRect { int x, y, w, h; };
+struct Head {                                   // a head, as host/hologram/pack.py writes it
+  HeadRect eyes, mouth;                            // the parts that a face changes
+  const int8_t *moves;                          // for each side: how far each point goes for the next one
+  int step;                                     // numbers per side in moves
+  const uint8_t *data; uint32_t size;
+};
+extern const Head BABY, GORILLA;
 class Ghost {
  public:
   static constexpr int FW = 192, FH = 244, SIDES = 9, WIDE = 220, TALL = 262, PAD = (WIDE - FW) / 2;
-  Ghost();
+  explicit Ghost(const Head &h);
   ~Ghost();
+  const Head &head;
   void frame(Mode m, float level, float dt);
   void row(int y, uint32_t *acc) const;         // y from its top, acc from its left edge
   bool ready() const { return all_; }

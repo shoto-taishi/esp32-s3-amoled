@@ -80,7 +80,7 @@ void Screen::begin(uint32_t *lut) {
 }
 
 Screen::Look Screen::look(Mode m, Face f) {
-  if (f == Face::Ghost) {                       // blue light, unless something is wrong
+  if (f == Face::Ghost || f == Face::Ape) {                  // blue light, unless something is wrong
     const Look o = look(m);
     if (m == Mode::Idle) return {{{40, 130, 230}, {40, 140, 220}, {30, 90, 200}}, 78, 4, .6f, 0};
     if (m == Mode::Speaking) return {{{60, 160, 230}, {60, 160, 230}, {40, 110, 200}}, 78, 4, 1.4f, 30};
@@ -163,7 +163,8 @@ void Screen::frame(const View &v, float dt) {
   // Three wobbling rings; each has its own shape, and loudness pushes them apart.
   if (v.face != Face::Eye) eye_.reset();
   if (v.face != Face::Pet) pet_.reset();
-  if (v.face != Face::Ghost) ghost_.reset();
+  const Head *head = v.face == Face::Ghost ? &BABY : v.face == Face::Ape ? &GORILLA : nullptr;
+  if (ghost_ && head != &ghost_->head) ghost_.reset();
   if (v.mode == Mode::Setup || v.menu.page) {}
   else if (v.face == Face::Eye) {
     if (!eye_) eye_.reset(new Eye);
@@ -173,8 +174,8 @@ void Screen::frame(const View &v, float dt) {
     if (!pet_) pet_.reset(new Pet);
     pet_->frame(v.mode, level_, {now_.c[0].r, now_.c[0].g, now_.c[0].b}, dt);
     reach_ = 0;
-  } else if (v.face == Face::Ghost) {
-    if (!ghost_) ghost_.reset(new Ghost);
+  } else if (head) {
+    if (!ghost_) ghost_.reset(new Ghost(*head));
     ghost_->frame(v.mode, level_, dt);
     reach_ = 0;
   } else {

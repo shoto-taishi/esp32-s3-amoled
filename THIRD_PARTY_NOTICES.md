@@ -15,8 +15,8 @@ The rendered font data stays under the SIL Open Font License.
 ## 3D head, in the Voice Orb source and firmware files
 
 - **ICT-FaceKit**, Copyright (c) 2020 USC Institute for Creative Technologies
-  (https://github.com/USC-ICT/ICT-FaceKit), MIT License. The hologram's head is reshaped from its
-  average face and rendered to the pictures in `voice-orb/VoiceOrb/head.h`.
+  (https://github.com/USC-ICT/ICT-FaceKit), MIT License. The holograms' heads are reshaped from its
+  average face and rendered to the pictures in `head_baby.cpp` and `head_gorilla.cpp` in `voice-orb/VoiceOrb/`.
 
 ## Libraries in the ready-made `.bin` files
 

@@ -35,7 +35,7 @@ struct Menu {
   float progress = -1;          // 0..1
 };
 
-enum class Face { Orb, Eye, Pet, Ghost };       // the looks to choose from
+enum class Face { Orb, Eye, Pet, Ghost, Ape };  // the looks to choose from
 
 struct View {
   Face face = Face::Orb;
