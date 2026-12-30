@@ -9,7 +9,7 @@
 
 namespace ui {
 
-static constexpr int CX = W / 2, CY = 172, PET_Y = CY - 125;
+static constexpr int CX = W / 2, CY = 172, PET_Y = CY - 125, GHOST_Y = 50;
 static constexpr float TAU = 6.2831853f;
 
 static uint32_t decode(const std::string &s, size_t &i) {
@@ -80,6 +80,13 @@ void Screen::begin(uint32_t *lut) {
 }
 
 Screen::Look Screen::look(Mode m, Face f) {
+  if (f == Face::Ghost) {                       // blue light, unless something is wrong
+    const Look o = look(m);
+    if (m == Mode::Idle) return {{{40, 130, 230}, {40, 140, 220}, {30, 90, 200}}, 78, 4, .6f, 0};
+    if (m == Mode::Speaking) return {{{60, 160, 230}, {60, 160, 230}, {40, 110, 200}}, 78, 4, 1.4f, 30};
+    if (m == Mode::Thinking) return {{{130, 100, 230}, {130, 100, 230}, {90, 70, 200}}, 78, 4, 2, 0};
+    return o;
+  }
   if (f == Face::Eye) {                         // the battery and the charge ring go with the lens
     const float k = m == Mode::Idle ? .75f : m == Mode::Trouble ? .55f : 1;
     return {{{220 * k, 40 * k, 25 * k}, {200 * k, 45 * k, 30 * k}, {150 * k, 20 * k, 20 * k}}, 78, 4, 1, 0};
@@ -156,6 +163,7 @@ void Screen::frame(const View &v, float dt) {
   // Three wobbling rings; each has its own shape, and loudness pushes them apart.
   if (v.face != Face::Eye) eye_.reset();
   if (v.face != Face::Pet) pet_.reset();
+  if (v.face != Face::Ghost) ghost_.reset();
   if (v.mode == Mode::Setup || v.menu.page) {}
   else if (v.face == Face::Eye) {
     if (!eye_) eye_.reset(new Eye);
@@ -164,6 +172,10 @@ void Screen::frame(const View &v, float dt) {
   } else if (v.face == Face::Pet) {
     if (!pet_) pet_.reset(new Pet);
     pet_->frame(v.mode, level_, {now_.c[0].r, now_.c[0].g, now_.c[0].b}, dt);
+    reach_ = 0;
+  } else if (v.face == Face::Ghost) {
+    if (!ghost_) ghost_.reset(new Ghost);
+    ghost_->frame(v.mode, level_, dt);
     reach_ = 0;
   } else {
     float top = 0;
@@ -269,6 +281,7 @@ void Screen::damageKeys() {
     const float in = far * far - (float)dy * dy;
     half_[s] = orb && in > 0 ? (int16_t)fminf(BOX / 2, ceilf(sqrtf(in)) + 1) : 0;
     still_[s] = 0;
+    if (orb && ghost_ && b >= GHOST_Y && a < GHOST_Y + Ghost::TALL && half_[s] < Ghost::WIDE / 2) half_[s] = Ghost::WIDE / 2;
     if (orb && pet_ && b >= PET_Y && a < PET_Y + Pet::TALL) {
       if (half_[s] < Pet::WIDE / 2) half_[s] = Pet::WIDE / 2;
       if (ring_ <= 0) still_[s] = pet_->key(a - PET_Y, ROWS);
@@ -440,6 +453,7 @@ void Screen::menuRow(int y, uint16_t *line) const {
 
 void Screen::orbRow(int y, uint32_t *acc) const {
   const int ly = y - (CY - BOX / 2);
+  if (ghost_) { ghost_->row(y - GHOST_Y, acc + CX - Ghost::WIDE / 2); return; }
   if (pet_) { pet_->row(y - PET_Y, acc + CX - Pet::WIDE / 2); return; }
   if (eye_) { if (ly >= 0 && ly < BOX) eye_->row(y - CY, lut_ + ly * BOX, BOX / 2, acc + CX - BOX / 2); return; }
   const float dy = y - CY + .5f, in = reach_ * reach_ - dy * dy;
@@ -487,7 +501,7 @@ void Screen::ringRow(int y, uint32_t *acc) const {
 static const uint8_t DITHER[4] = {0, 5, 7, 2};
 
 bool Screen::orbOnly(int y0, int rows, int x0, int x1) const {
-  if (eye_ || pet_ || v_.menu.page || v_.mode == Mode::Setup || ring_ > 0) return false;
+  if (eye_ || pet_ || ghost_ || v_.menu.page || v_.mode == Mode::Setup || ring_ > 0) return false;
   if ((showsBattery() && y0 < 44 && y0 + rows > 32) || (v_.volume >= 0 && y0 < 20 && y0 + rows > 14)) return false;
   for (const Placed &p : text_) {
     const Glyph &g = *(const Glyph *)p.glyph;

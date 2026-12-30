@@ -1,4 +1,4 @@
-// The other looks of the orb: a red camera eye and a pixel pet. Plain C++.
+// The other looks of the orb: a red camera eye, a pixel pet and a hologram of a baby's head. Plain C++.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -48,6 +48,38 @@ class Pet {
   int last_ = -1;
   uint32_t ink_[128];
   uint32_t cell_[GH][GW];
+};
+
+// Pictures of a 3D head, seen from nine sides, with other eyes and mouths to lay over them. What
+// is between two sides is made by bending both pictures towards each other. See host/hologram/.
+class Ghost {
+ public:
+  static constexpr int FW = 192, FH = 244, SIDES = 9, WIDE = 220, TALL = 262, PAD = (WIDE - FW) / 2;
+  Ghost();
+  ~Ghost();
+  void frame(Mode m, float level, float dt);
+  void row(int y, uint32_t *acc) const;         // y from its top, acc from its left edge
+  bool ready() const { return all_; }
+
+ private:
+  enum { EYES = 4, MOUTHS = 4, MOTES = 16 };    // half shut, shut, up, worried; three times more open, sad
+  struct Side { uint8_t *whole, *eyes[EYES], *mouth[MOUTHS]; };
+  void lay(int k);                              // puts the present face into work_[k]
+  uint8_t *all_ = nullptr;
+  Side side_[SIDES];
+  uint8_t *work_[2], *base_;           // two sides with their face on; the ring below
+  int8_t *move_[2];                             // how far each point goes for the next side, in eighths of a pixel
+  int at_[2] = {-1, -1};
+  float t_ = 0, since_ = 0, pos_ = 4, blink_ = 2, shut_ = 0, stare_ = 0, open_ = 0, sad_ = 0, glitch_ = .6f, hear_ = 0;
+  int last_ = -1, eyes_ = 2;
+  float tint_[3] = {60, 170, 255};
+  uint32_t dice_ = 7;
+  float chance() { dice_ = dice_ * 1664525 + 1013904223; return (dice_ >> 8 & 0xFFFF) / 65536.0f; }
+  int mix_ = 0;
+  uint32_t lut_[3][256];                        // a dark line, a plain one, and one in the band of light
+  uint8_t line_[TALL];
+  int8_t slip_[TALL];
+  struct Mote { float x, y, up; uint8_t v; } mote_[MOTES];
 };
 
 }  // namespace ui

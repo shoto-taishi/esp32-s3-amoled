@@ -159,10 +159,10 @@ static void more(Tcp &, Http &h) {
 static void looks() {
   using namespace ui;
   static uint32_t lut[Screen::BOX * Screen::BOX]; static uint16_t shown[W * H], part[W * Screen::ROWS], full[W * Screen::ROWS];
-  Screen sc; sc.begin(lut); View v; srand(5); long sent = 0, wrong = 0, by[3] = {}, frames[3] = {};
+  Screen sc; sc.begin(lut); View v; srand(5); long sent = 0, wrong = 0, by[4] = {}, frames[4] = {};
   v.caption = "Tap to chat"; v.time = "21:17"; v.battery = 50;
   for (int i = 0; i < 6000; i++) {
-    if (rand() % 60 == 0) v.face = (Face)(rand() % 3);
+    if (rand() % 60 == 0) v.face = (Face)(rand() % 4);
     if (rand() % 25 == 0) v.mode = (Mode)(rand() % 7);
     if (rand() % 70 == 0) { v.cost = "$0.0" + std::to_string(rand() % 99); v.context = std::to_string(rand() % 999) + " ctx"; }
     if (rand() % 90 == 0) { v.charging = v.ring = rand() % 2; }
@@ -179,7 +179,7 @@ static void looks() {
     }
     frames[(int)v.face]++;
   }
-  CHECK(!wrong); for (int f = 0; f < 3; f++) printf("  look %d sends %.0f%% of the screen a frame\n", f, by[f] * 100. * Screen::ROWS / frames[f] / (W * H));
+  CHECK(!wrong); for (int f = 0; f < 4; f++) printf("  look %d sends %.0f%% of the screen a frame\n", f, by[f] * 100. * Screen::ROWS / frames[f] / (W * H));
   Settings k; Picker p; p.openMenu(1); Menu m; uint32_t t = 1; bool seen = false;
   auto drag = [&](int y0, int y1) { p.touch(true, 100, y0, t += 50, k); p.touch(true, 100, y1, t += 300, k); p.touch(false, 0, 0, t += 300, k); };
   for (int y = 100; y < 440; y += 38) { p.openMenu(t); drag(440, 90); drag(440, 90); drag(y, y); if (p.list() == Picker::Style) { seen = true; drag(240, 240); CHECK(k.look == "pet" && !p.isOpen()); break; } }

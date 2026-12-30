@@ -35,7 +35,7 @@ struct Menu {
   float progress = -1;          // 0..1
 };
 
-enum class Face { Orb, Eye, Pet };              // the looks to choose from
+enum class Face { Orb, Eye, Pet, Ghost };       // the looks to choose from
 
 struct View {
   Face face = Face::Orb;
@@ -99,6 +99,7 @@ class Screen {
   uint32_t still_[STRIPS] = {}, shownStill_[STRIPS] = {};       // the pet moves in steps: the same number means the same picture
   std::unique_ptr<Eye> eye_;                            // only the look in use takes memory
   std::unique_ptr<Pet> pet_;
+  std::unique_ptr<Ghost> ghost_;
   int16_t half_[STRIPS] = {}, shownHalf_[STRIPS] = {};  // how far the orb reaches to each side
   int16_t radius_[1024][4];                             // of the three rings, in each direction
   uint32_t glow_[3][RINGS];

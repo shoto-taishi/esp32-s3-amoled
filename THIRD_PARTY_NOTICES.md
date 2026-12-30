@@ -12,6 +12,12 @@ The full licence texts are in [`licenses/`](licenses/).
 
 The rendered font data stays under the SIL Open Font License.
 
+## 3D head, in the Voice Orb source and firmware files
+
+- **ICT-FaceKit**, Copyright (c) 2020 USC Institute for Creative Technologies
+  (https://github.com/USC-ICT/ICT-FaceKit), MIT License. The hologram's head is reshaped from its
+  average face and rendered to the pictures in `voice-orb/VoiceOrb/head.h`.
+
 ## Libraries in the ready-made `.bin` files
 
 - **arduino-esp32 3.3.11** (https://github.com/espressif/arduino-esp32/tree/3.3.11), LGPL 2.1.

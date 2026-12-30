@@ -1,7 +1,7 @@
 voice-orb-update 1
-build 6
-path /shoto-taishi/esp32-s3-amoled/v0.5.0.rc-1/voice-orb/VoiceOrb-update.bin
-size 3056784
-sha256 0cff674f1c4a43138f392803dc1107f9325da459deceea246e2c6aa10ae0fac7
-about Shows what the chat has cost and its context, and no more beep at start-up.
-sig MEUCIGEmtynZLACPnV/r/MxIx+gFO0GCQhEcxk+OIOBQCYGLAiEAy+PW2gOet7VVdSOA17VqAuCXQHT+56HWCYsYPuvjcHU=
+build 7
+path /shoto-taishi/esp32-s3-amoled/v0.6.0.rc-1/voice-orb/VoiceOrb-update.bin
+size 3537040
+sha256 7bf5c118bdce30a4c23da1e12ae095464040e793cc4a33d5522a98d4b7dba946
+about A new look: a hologram of a baby's head. See Settings, Look.
+sig MEQCIC/71Uw3oP5iR7r8Ouooe2PJM3KB9j4NZxcUfSV6/2LHAiBjPtsZAEMrtvdA9QwlQBwCXTNlotmF7Be4+O44+G5Lcw==

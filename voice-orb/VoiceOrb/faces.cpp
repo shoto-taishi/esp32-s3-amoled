@@ -2,8 +2,10 @@
 #include "faces.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "head.h"
 #include "ui.h"
 
 namespace ui {
@@ -289,6 +291,192 @@ uint32_t Pet::key(int y0, int rows) const {
   uint32_t h = 2166136261u;
   for (int c = (y0 < 0 ? 0 : y0) / PX; c < GH && c * PX < y0 + rows; c++) for (uint32_t v : cell_[c]) { h = (h ^ v) * 16777619u; h ^= h >> 15; }
   return h ? h : 1;
+}
+
+// ---- The hologram ----------------------------------------------------------------------------
+// The pictures are packed without loss: each pixel is guessed from its neighbours, and the
+// error is written in few bits when it is small (Rice codes). host/hologram/pack.py writes them.
+namespace {
+struct Bits {
+  const uint8_t *p, *end;
+  uint32_t have = 0; int n = 0;
+  uint32_t take(int k) {
+    while (n < k) { have = have << 8 | (p < end ? *p++ : 0); n += 8; }
+    n -= k;
+    const uint32_t v = have >> n & ((1u << k) - 1);
+    return v;
+  }
+  int zeros() { int z = 0; while (z < 24 && !take(1)) z++; return z; }
+};
+}  // namespace
+// under: the picture that a face is laid over; only the difference is packed.
+static void unpack(Bits &in, uint8_t *out, int w, int h, const uint8_t *under, int stride) {
+  int sum[4] = {8, 16, 32, 64};                 // recent errors, for calm and for busy places
+  int16_t lines[2][Ghost::FW + 1] = {};
+  for (int y = 0; y < h; y++) {
+    int16_t *now = lines[y & 1], *up = lines[~y & 1];
+    now[0] = up[1];
+    for (int x = 1; x <= w; x++) {
+      const int a = now[x - 1], b = up[x], c = x > 1 ? up[x - 1] : up[1];
+      const int hi = a > b ? a : b, lo = a > b ? b : a, guess = c >= hi ? lo : c <= lo ? hi : a + b - c;
+      const int busy = abs(a - c) + abs(b - c), k4 = busy < 2 ? 0 : busy < 6 ? 1 : busy < 16 ? 2 : 3;
+      int k = 0;
+      while (k < 7 && 8 << k < sum[k4]) k++;
+      const int z = in.zeros(), v = z == 24 ? (int)in.take(9) : z << k | (int)in.take(k);
+      sum[k4] += v - (sum[k4] >> 3);
+      now[x] = guess + (v & 1 ? -((v + 1) >> 1) : v >> 1);
+      out[(y * w) + x - 1] = (uint8_t)(now[x] + (under ? under[y * stride + x - 1] : 0));
+    }
+  }
+}
+
+Ghost::Ghost() {
+  constexpr int EYE_SIZE = HEAD_EYES.w * HEAD_EYES.h, MOUTH_SIZE = HEAD_MOUTH.w * HEAD_MOUTH.h, SIZE = FW * FH;
+  all_ = (uint8_t *)malloc(SIDES * (SIZE + EYES * EYE_SIZE + MOUTHS * MOUTH_SIZE) + 4 * SIZE + WIDE * 40);
+  if (!all_) return;
+  uint8_t *p = all_;
+  auto take = [&p](int n) { uint8_t *q = p; p += n; return q; };
+  Bits in{HEAD_DATA, HEAD_DATA + sizeof HEAD_DATA};
+  for (Side &s : side_) {
+    unpack(in, s.whole = take(SIZE), FW, FH, nullptr, 0);
+    for (auto &e : s.eyes) unpack(in, e = take(EYE_SIZE), HEAD_EYES.w, HEAD_EYES.h, s.whole + HEAD_EYES.y * FW + HEAD_EYES.x, FW);
+    for (auto &m : s.mouth) unpack(in, m = take(MOUTH_SIZE), HEAD_MOUTH.w, HEAD_MOUTH.h, s.whole + HEAD_MOUTH.y * FW + HEAD_MOUTH.x, FW);
+  }
+  work_[0] = take(SIZE); work_[1] = take(SIZE); move_[0] = (int8_t *)take(SIZE); move_[1] = (int8_t *)take(SIZE); base_ = take(WIDE * 40);
+  for (int y = 0; y < 40; y++) for (int x = 0; x < WIDE; x++) {
+    const float u = x - WIDE / 2 + .5f, v = (y - 24) * 6.2f, r = sqrtf(u * u + v * v);
+    const float a = (r - 62) / 2.6f, b = (r - 45) / 2.0f;
+    base_[y * WIDE + x] = (uint8_t)(150 * expf(-a * a) + 80 * expf(-b * b) + 50 * expf(-r * r / 1400));
+  }
+  for (Mote &m : mote_) m = {chance() * 130 - 65, chance() * TALL, 9 + 16 * chance(), 0};
+}
+Ghost::~Ghost() { free(all_); }
+
+void Ghost::lay(int k) {
+  const Side &s = side_[at_[k]];
+  uint8_t *w = work_[k];
+  auto patch = [&](const HeadRect &r, const uint8_t *a, const uint8_t *b, int f) {           // null: the plain face
+    for (int y = 0; y < r.h; y++) {
+      const int o = (r.y + y) * FW + r.x;
+      const uint8_t *p = a ? a + y * r.w : s.whole + o, *q = b ? b + y * r.w : s.whole + o;
+      if (!f) memcpy(w + o, p, r.w);
+      else for (int x = 0; x < r.w; x++) w[o + x] = (uint8_t)(p[x] + ((q[x] - p[x]) * f >> 8));
+    }
+  };
+  if (shut_ > 0) { const int i = shut_ >= 1; patch(HEAD_EYES, i ? s.eyes[0] : nullptr, s.eyes[i], (int)((shut_ - i) * 256)); }
+  else patch(HEAD_EYES, nullptr, s.eyes[eyes_], (int)(stare_ * 256));
+  if (sad_ > .02f) patch(HEAD_MOUTH, nullptr, s.mouth[3], (int)(sad_ * 256));
+  else { const int i = open_ >= 2 ? 2 : open_ >= 1; patch(HEAD_MOUTH, i ? s.mouth[i - 1] : nullptr, s.mouth[i], (int)((open_ - i) * 256)); }
+}
+
+void Ghost::frame(Mode m, float level, float dt) {
+  if (!all_) return;
+  if ((int)m != last_) { if (last_ >= 0) glitch_ = m == Mode::Trouble ? .9f : .22f; last_ = (int)m; since_ = 0; }
+  t_ = fmodf(t_ + dt, 1000);
+  since_ += dt;
+  auto ease = [dt](float &a, float b, float rate) { a += (b - a) * (1 - expf(-dt * rate)); };
+  const bool asleep = m == Mode::Idle && since_ > 25, sad = m == Mode::Trouble;
+
+  // Where it looks. Four is straight ahead, one step is 5 degrees.
+  float to = 4 + 2.4f * sinf(t_ * .55f) + .7f * sinf(t_ * 1.31f), rate = 2;
+  if (m == Mode::Waiting) to = 4 + .9f * sinf(t_ * .7f);
+  else if (m == Mode::Listening) { to = 4 + .5f * sinf(t_ * .9f); rate = 5; }
+  else if (m == Mode::Thinking) to = 5.6f + .7f * sinf(t_ * .8f);
+  else if (m == Mode::Speaking) to = 4 + 1.3f * sinf(t_ * 1.0f) + .6f * sinf(t_ * 2.6f);
+  else if (sad) to = 4 + (since_ < 3 ? 1.6f * sinf(since_ * 6) : .5f * sinf(t_ * .6f));
+  else if (asleep) to = 2.6f + .3f * sinf(t_ * .5f);
+  ease(pos_, to, sad ? 9 : rate);
+  pos_ = pos_ < 0 ? 0 : pos_ > SIDES - 1.001f ? SIDES - 1.001f : pos_;
+
+  // Eyes and mouth.
+  if (asleep) { ease(shut_, 2, 2.5f); if (shut_ > 1.97f) shut_ = 2; blink_ = .1f; }
+  else {
+    blink_ -= dt;
+    if (blink_ > 0) { shut_ -= dt * 14; if (shut_ < 0) shut_ = 0; }
+    else { shut_ += dt * 22; if (shut_ >= 2) { shut_ = 2; blink_ = chance() < .15f ? .22f : 1.6f + 3.4f * chance(); } }
+  }
+  const int want = sad ? 3 : 2;
+  const float stare = sad || m == Mode::Thinking ? 1 : 0;
+  if (stare && eyes_ != want && stare_ < .05f) eyes_ = want;
+  ease(stare_, eyes_ == want ? stare : 0, 9);
+  if (stare_ < .004f) stare_ = 0;
+  const float loud = m == Mode::Speaking ? fminf(3, level * 4.2f) : 0;
+  ease(open_, loud, loud > open_ ? 30 : 16);
+  if (open_ < .01f) open_ = 0;
+  ease(sad_, sad ? 1 : 0, 8);
+  ease(hear_, m == Mode::Listening ? .25f + .75f * level : m == Mode::Speaking ? .5f * level : 0, 12);
+
+  const int side = (int)pos_;
+  const float f = pos_ - side;
+  if (at_[0] != side) for (int k = 0; k < 2; k++) {
+    at_[k] = side + k;
+    memcpy(work_[k], side_[side + k].whole, FW * FH);
+    const int8_t *grid = HEAD_MOVES[side + k];  // one number for 4 x 4 pixels: smooth it
+    constexpr int G = 4, GW = FW / G + 1;
+    for (int y = 0; y < FH; y++) for (int gx = 0, v = y % G; gx < FW / G; gx++) {
+      const int8_t *c = grid + y / G * GW + gx;
+      const int a = c[0] * (G - v) + c[GW] * v, b = c[1] * (G - v) + c[GW + 1] * v;
+      for (int u = 0; u < G; u++) move_[k][y * FW + gx * G + u] = (int8_t)((a * (G - u) + b * u) / (G * G));
+    }
+  }
+  lay(0); lay(1);
+  mix_ = (int)(f * 256);
+
+  // Light. The colour tells what it is doing.
+  static const float TINT[][3] = {{60, 170, 255}, {40, 215, 225}, {50, 255, 185}, {165, 130, 255}, {80, 200, 255}, {255, 70, 55}, {60, 170, 255}};
+  for (int i = 0; i < 3; i++) ease(tint_[i], TINT[(int)m][i], 5);
+  float gain = (asleep ? .55f + .08f * sinf(t_ * 1.2f) : 1) + .22f * hear_ + .025f * sinf(t_ * 41) + .02f * sinf(t_ * 17.3f);
+  if ((glitch_ -= dt) > 0) gain *= .75f + .35f * chance();
+  else if (glitch_ < -9 - 9 * chance()) glitch_ = .14f;         // now and then, as holograms do
+  if (sad && since_ > 1 && chance() < dt * .9f) glitch_ = .18f;
+  for (int l = 0; l < 3; l++) {
+    const float k = gain * (l == 0 ? .74f : l == 1 ? 1 : 1.28f);
+    for (int i = 0; i < 256; i++) {
+      const float v = i / 255.0f * k, white = v > .55f ? (v - .55f) * 1.15f : 0;
+      lut_[l][i] = pack(v * tint_[0] * 1.05f + white * 190, v * tint_[1] * 1.05f + white * 190, v * tint_[2] * 1.05f + white * 190);
+    }
+  }
+  const float band = TALL + 40 - fmodf(t_ * (m == Mode::Thinking ? 170 : 55), TALL + 160);
+  const int roll = (int)(t_ * 9);
+  int left = 0, slip = 0;
+  for (int y = 0; y < TALL; y++) {
+    line_[y] = (y + roll) % 3 == 0 ? 0 : fabsf(y - band) < 9 ? 2 : 1;
+    if (glitch_ > 0 && !left--) { left = 4 + (int)(22 * chance()); slip = chance() < .45f ? (int)(chance() * 25) - 12 : 0; }
+    slip_[y] = (int8_t)(glitch_ > 0 ? slip : 0);
+  }
+  for (Mote &p : mote_) {                       // dust in the beam
+    p.y -= p.up * dt;
+    if (p.y < 60) p = {chance() * 130 - 65, (float)TALL - 14, 9 + 16 * chance(), 0};
+    p.v = (uint8_t)(120 * fminf(1, (p.y - 60) / 80));
+  }
+}
+
+void Ghost::row(int y, uint32_t *acc) const {
+  if (!all_ || y < 0 || y >= TALL) return;
+  const uint32_t *lut = lut_[line_[y]];
+  if (y < FH) {
+    const uint8_t *a = work_[0] + y * FW, *b = work_[1] + y * FW;
+    const int8_t *ma = move_[0] + y * FW, *mb = move_[1] + y * FW;
+    uint32_t *o = acc + PAD + slip_[y];
+    const int f = mix_, g = 256 - mix_;
+    for (int x = 0; x < FW; x++) {
+      int p = (x << 8) - (ma[x] * f >> 3), q = (x << 8) + (mb[x] * g >> 3);     // where this point was in each picture
+      p = p < 0 ? 0 : p > (FW - 2) << 8 ? (FW - 2) << 8 : p;
+      q = q < 0 ? 0 : q > (FW - 2) << 8 ? (FW - 2) << 8 : q;
+      const uint8_t *pa = a + (p >> 8), *pb = b + (q >> 8);
+      const int va = (pa[0] << 8) + (pa[1] - pa[0]) * (p & 255), vb = (pb[0] << 8) + (pb[1] - pb[0]) * (q & 255);
+      const int v = (va * g + vb * f) >> 16;
+      if (v) o[x] = lut[v];
+    }
+  }
+  auto add = [](uint32_t &to, uint32_t c) { to += c; };         // two lights fit into 10 bits
+  if (y >= TALL - 40) {
+    const uint8_t *b = base_ + (y - TALL + 40) * WIDE;
+    const int k = 150 + (int)(105 * fminf(1, hear_ * 1.3f));
+    for (int x = 0; x < WIDE; x++) if (const int v = b[x] * k >> 8) add(acc[x], lut_[1][v]);
+  }
+  for (const Mote &m : mote_) if (const int d = y - (int)m.y; d >= 0 && d < 2)
+    for (int k = 0; k < 2; k++) if (uint32_t &to = acc[WIDE / 2 + (int)m.x + k]; !to) to = lut_[1][m.v];
 }
 
 }  // namespace ui

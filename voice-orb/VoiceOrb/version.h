@@ -4,7 +4,7 @@
 // host/release.py reads both from the built file.
 #pragma once
 #ifndef ORB_BUILD
-#define ORB_BUILD 6
+#define ORB_BUILD 7
 #endif
-#define ORB_NAME "v0.5.0.rc-1"
+#define ORB_NAME "v0.6.0.rc-1"
 constexpr int BUILD = ORB_BUILD;

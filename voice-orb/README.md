@@ -66,7 +66,8 @@ back. Changes are saved at once.
 - **Clock.** The orb sets it from the internet. Pick your time zone, or "Set by hand". A time
   set by hand stays until you pick a zone again. The clock chip keeps it running while the
   board is off.
-- **Look.** The orb, a red camera eye, or a pixel fox that naps when nothing happens. A new look shows at once.
+- **Look.** The orb, a red camera eye, a pixel fox that naps when nothing happens, or a hologram
+  of a baby's head that looks at you, blinks and talks. A new look shows at once.
   See `looks.png`.
 - **History.** On, off, or "Clear now", which takes a second tap.
 - **Updates.** Shows the version, and gets the next one over Wi-Fi: see below.
@@ -231,11 +232,13 @@ own key with `host/release.py new-key`, change the address in `update.cpp`, and 
 ## Files
 
 - `VoiceOrb/` the firmware. `http`, `ws`, `live`, `openrouter`, `speech`, `picker`, `diary` and `ui` are plain C++
-- `faces` draws the red eye and the pixel pet. To add a look, see `Face` in `ui.h` and the last list in `picker.cpp`
+- `faces` draws the red eye, the pixel pet and the hologram. To add a look, see `Face` in `ui.h` and the last list in `picker.cpp`
 - `host/test.cpp` tests those against `host/mock.js`, a stand-in for OpenRouter
 - `usage.h` adds up the cost and the context
 - `host/release.py` signs a version for wireless updates; `update`, `release.h` and `perf.h` are the orb's side
 - `host/build.sh` builds without the IDE, and `QEMU=1` builds for the emulator
+- `head.h` holds the pictures of the hologram: a computer-made head that shows nobody, shaped from the
+  average face of ICT-FaceKit (MIT licence, `head_LICENSE.txt`) and rendered by `host/hologram/`
 - The fonts are Inter and Noto Sans CJK HK, both under the SIL Open Font License
   1.1. `host/makefont.py` and `host/makehan.py` render them. The audio chip and
   display start-up follow Espressif's and Waveshare's published drivers.

@@ -1631,7 +1631,7 @@ void loop() {
     return;
   }
 
-  v.face = settings.look == "eye" ? ui::Face::Eye : settings.look == "pet" ? ui::Face::Pet : ui::Face::Orb;
+  v.face = settings.look == "eye" ? ui::Face::Eye : settings.look == "pet" ? ui::Face::Pet : settings.look == "holo" ? ui::Face::Ghost : ui::Face::Orb;
   screen.frame(v, (now - last) / 1000.0f);
   last = now;
   drawScreen();
